@@ -12,7 +12,7 @@ import { useUi } from '../../store/ui';
 import { useSession } from '../../store/session';
 import { UI_STORAGE_KEY } from '../../lib/runtime';
 import { scheduleSettingsWarmup, settingsLoaders, warmSettingsSection, type SettingsSection } from './sections';
-import { t } from "../../lib/i18n";
+import { t, useLocale } from "../../lib/i18n";
 type Section = SettingsSection;
 const AppearancePage = memo(AppearanceSettings);
 export const SECTIONS: {
@@ -109,6 +109,7 @@ export function SettingsPanel({ onClose }: {
 }
 
 export const SettingsPage = memo(function SettingsPage({ section }: { section: Exclude<Section, 'appearance'> }) {
+    useLocale();
     const [attempt, setAttempt] = useState(0);
     const Page = useMemo(() => lazy(settingsLoaders[section]), [section, attempt]);
     return (<ErrorBoundary key={attempt} fallback={<div role="alert" className="space-y-3 py-4 text-[12.5px] text-[var(--text-secondary)]">

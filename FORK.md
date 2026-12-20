@@ -16,6 +16,8 @@ The original five commits retain their authors and source commit references. Thi
 
 Two pre-existing end-to-end test assumptions were corrected. The FTS test waits for background indexing before asserting FTS ranking. The streamed upload fixture exceeds the current 25 MiB attachment limit. Both retain their original result and error-code assertions. API regression checks cover active, archived, deleted, empty, and account-isolated tag counts.
 
+Settings pages subscribe to completed locale changes so that visible options and previously visited panels update after a newly selected language finishes loading. The regression test preserves drafts and cached panels without remounting them.
+
 ## Local verification
 
 Use Node `^24.15.0`. The tested version is pinned in `.nvmrc`. With mise, run these commands.

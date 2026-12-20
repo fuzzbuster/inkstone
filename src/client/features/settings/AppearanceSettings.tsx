@@ -5,7 +5,7 @@ import { Segmented, SettingRow, Slider } from '../../components/form'
 import { Tooltip } from '../../components/overlay'
 import { useSession } from '../../store/session'
 import { switchThemeWithTransition } from '../../store/ui'
-import { t, type MessageKey } from '../../lib/i18n'
+import { t, useLocale, type MessageKey } from '../../lib/i18n'
 
 const ACCENT_MESSAGE_KEYS: Record<AccentName, MessageKey> = {
   cinnabar: 'settings.accent.cinnabar',
@@ -22,6 +22,7 @@ export function AppearanceSettings({
 }: {
   accents: { name: AccentName; swatch: string; foreground: string }[]
 }) {
+  useLocale()
   const settings = useSession((s) => s.settings)
   const update = useSession((s) => s.updateSettings)
   const appearance = settings.appearance

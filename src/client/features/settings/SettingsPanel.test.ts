@@ -1,13 +1,15 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { initI18n, t } from '../../lib/i18n'
+import { initI18n, setLocaleAsync, t } from '../../lib/i18n'
 import { SettingsPanel } from './SettingsPanel'
 import { settingsLoaders } from './sections'
 
 vi.mock('./AccountSettings', () => new Promise(() => {}))
 vi.mock('./EditorSettings', () => ({
-  EditorSettings: () => createElement('input', { 'aria-label': 'Draft', defaultValue: '' }),
+  EditorSettings: () => createElement('div', null,
+    createElement('input', { 'aria-label': 'Draft', defaultValue: '' }),
+    createElement('p', null, t('settings.body_font'))),
 }))
 vi.mock('./sections', async (original) => ({
   ...await original<typeof import('./sections')>(),
@@ -40,6 +42,30 @@ afterEach(async () => {
 })
 
 describe('settings panel responsiveness', () => {
+  it('updates visible and cached settings content after an asynchronous locale change', async () => {
+    await setLocaleAsync('en-US', false)
+    await act(() => root.render(createElement(SettingsPanel, { onClose: vi.fn() })))
+    const select = async (label: string) => {
+      const button = [...document.querySelectorAll('nav button')].find((node) => node.textContent === label)!
+      await act(async () => {
+        (button as HTMLButtonElement).click()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+    }
+    await select(t('settings.editor'))
+    await select(t('settings.appearance'))
+    const appearance = document.querySelector('[aria-hidden="false"]')!
+    const editor = document.querySelector('[aria-label="Draft"]')!.parentElement!
+    expect(appearance.textContent).toContain('Interface language')
+    try {
+      await act(() => setLocaleAsync('vi-VN', false))
+      expect(appearance.textContent).toContain(t('settings.interface_language'))
+      expect(appearance.textContent).not.toContain('Interface language')
+      expect(editor.textContent).toContain(t('settings.body_font'))
+    } finally {
+      await act(() => setLocaleAsync('en-US', false))
+    }
+  })
   it('retries a failed section without reloading the application', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     vi.spyOn(settingsLoaders, 'sync')

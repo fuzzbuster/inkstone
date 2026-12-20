@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createServer } from 'node:net'
 import { setTimeout as delay } from 'node:timers/promises'
 
@@ -7,6 +7,13 @@ if (major !== 24 || minor < 15) {
   console.error('Local verification requires Node ^24.15.0. Use the version in .nvmrc.')
   process.exit(1)
 }
+if (!process.env.npm_execpath) {
+  console.error('Start local verification with npm run test:local.')
+  process.exit(1)
+}
+
+const revision = spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' })
+console.log(`Local verification revision: ${revision.status === 0 ? revision.stdout.trim() : 'unversioned checkout'}`)
 
 let server
 
@@ -30,14 +37,20 @@ async function run(script, args = []) {
 async function stopServer() {
   const current = server
   server = undefined
-  if (!current || current.child.exitCode !== null || current.child.signalCode !== null) return
+  if (!current) return
   if (process.platform === 'win32') {
     await new Promise((resolve) => spawn('taskkill', ['/pid', String(current.child.pid), '/T', '/F'])
       .once('exit', resolve))
   } else {
-    process.kill(-current.child.pid, 'SIGTERM')
-    const stopped = await Promise.race([current.done.then(() => true), delay(5_000).then(() => false)])
-    if (!stopped) process.kill(-current.child.pid, 'SIGKILL')
+    try { process.kill(-current.child.pid, 'SIGTERM') } catch (error) {
+      if (error.code !== 'ESRCH') throw error
+    }
+    const stopped = await Promise.race([current.done.then(() => true), delay(5_000, false, { ref: false })])
+    if (!stopped) {
+      try { process.kill(-current.child.pid, 'SIGKILL') } catch (error) {
+        if (error.code !== 'ESRCH') throw error
+      }
+    }
   }
   await current.done
 }

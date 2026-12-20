@@ -258,6 +258,31 @@ let noteId = null
   }
 }
 
+console.log('[tag counts]')
+{
+  const fixtures = await Promise.all(['active', 'archived', 'deleted'].map((state) =>
+    owner.req('POST', '/api/notes', { content: `# Count ${state}\n\n#count-status-probe` }),
+  ))
+  const empty = await owner.req('POST', '/api/tags', { name: 'count-empty-probe' })
+  const archived = await owner.req('PATCH', `/api/notes/${fixtures[1].data?.id}`, {
+    rev: fixtures[1].data?.rev,
+    isArchived: true,
+  })
+  const deleted = await owner.req('DELETE', `/api/notes/${fixtures[2].data?.id}`)
+  check('create active, archived, deleted and empty tag fixtures',
+    fixtures.every((item) => item.status === 201) && empty.status === 201 &&
+    archived.status === 200 && deleted.status === 200)
+  for (const path of ['/api/tags', '/api/sync?since=0']) {
+    const response = await owner.req('GET', path)
+    check(`${path} counts only active undeleted tag associations`,
+      response.status === 200 &&
+      response.data?.tags?.find((tag) => tag.name === 'count-status-probe')?.count === 1)
+    check(`${path} retains empty manual tags with zero count`,
+      response.status === 200 &&
+      response.data?.tags?.find((tag) => tag.name === 'count-empty-probe')?.count === 0)
+  }
+}
+
 console.log('[trash sync]')
 if (noteId) {
   const trashed = await owner.req('DELETE', `/api/notes/${noteId}`)
@@ -311,15 +336,22 @@ console.log('[search filters and stable backlinks]')
   const eligible = await owner.req('POST', '/api/notes', {
     content: '# \u552f\u4e00\u5408\u683c\u641c\u7d22\u7ed3\u679c\n\nfilterneedleunique #filtermatchtag',
   })
-  const filtered = await owner.req(
+  const filterUrl = `/api/search?q=${encodeURIComponent('filterneedleunique tag:filtermatchtag')}&limit=1`
+  let filtered = await owner.req(
     'GET',
-    `/api/search?q=${encodeURIComponent('filterneedleunique tag:filtermatchtag')}&limit=1`,
+    filterUrl,
   )
+  const indexingDeadline = Date.now() + 30_000
+  while (filtered.status === 200 && filtered.data?.mode === 'like' && Date.now() < indexingDeadline) {
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    filtered = await owner.req('GET', filterUrl)
+  }
   check('create FTS filter fixtures', noisy.every((item) => item.status === 201) && eligible.status === 201)
   check(
     'FTS applies tag filters before ranking and limit',
     filtered.status === 200 && filtered.data?.mode === 'fts' &&
       filtered.data?.results?.length === 1 && filtered.data.results[0]?.note?.id === eligible.data?.id,
+    `status=${filtered.status} mode=${filtered.data?.mode}`,
   )
 
   const [reindexed, editedDuringReindex] = await Promise.all([
@@ -862,7 +894,7 @@ if (noteId) {
       'X-Inkstone-Client': '1',
       Cookie: owner.jar.cookie,
     },
-    body: byteStream(11 * 1024 * 1024),
+    body: byteStream(26 * 1024 * 1024),
     duplex: 'half',
   })
   const streamedError = await streamedOversize.json().catch(() => null)
@@ -1314,6 +1346,10 @@ console.log('[registration toggle]')
   })
   const ownerTags = await owner.req('GET', '/api/tags')
   const privateTag = ownerTags.data?.tags?.find((tag) => tag.name === 'owner-private')
+  const memberTags = await member.req('GET', '/api/tags')
+  check('tag counts and identities stay isolated between users',
+    memberTags.status === 200 &&
+    !memberTags.data?.tags?.some((tag) => tag.id === privateTag?.id || tag.name === 'owner-private'))
   const memberRead = await member.req('GET', `/api/notes/${privateNote.data?.id}`)
   check('member cannot read another user note', memberRead.status === 404)
   const memberWrite = await member.req('PATCH', `/api/notes/${privateNote.data?.id}`, {

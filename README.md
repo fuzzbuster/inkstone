@@ -17,6 +17,8 @@
 
 ## About
 
+This [personal fork](https://github.com/fuzzbuster/inkstone) includes selected upstream fixes and drawing support. See [FORK.md](./FORK.md) for the integration scope and local verification instructions. The original project is [shuaiplus/inkstone](https://github.com/shuaiplus/inkstone).
+
 Inkstone is a browser-based notebook that runs on Cloudflare Workers. Notes always remain plain Markdown text; on top of that foundation, the application provides focused writing, live preview, lexical and optional semantic search, bidirectional links, offline editing, multi-device synchronization, private AI access, public sharing, and off-site backups.
 
 It is a complete self-hosted application. The deployer retains control of the database, attachments, and runtime environment.
@@ -87,6 +89,7 @@ Existing databases are upgraded automatically through versioned, idempotent migr
 | `npm run dev:demo` | Start the reset-on-refresh browser-only demo |
 | `npm run typecheck` | Run TypeScript project checks |
 | `npm run test:unit` | Run the Vitest unit test suite |
+| `npm run test:local` | Run repository checks, all build modes, and API tests against disposable R2 and KV instances |
 | `npm run i18n:check` | Verify message and placeholder parity across all locale resources |
 | `npm run comments:check` | Enforce the source-comment policy |
 | `npm run build` | Type-check and create a production build |

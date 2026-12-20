@@ -3,9 +3,9 @@ import { APP_LOCALES } from './locale'
 import { version as packageVersion } from '../../package.json'
 
 export const APP_VERSION = packageVersion
-export const GITHUB_REPOSITORY_URL = 'https://github.com/shuaiplus/inkstone'
+export const GITHUB_REPOSITORY_URL = 'https://github.com/fuzzbuster/inkstone'
 export const GITHUB_PACKAGE_URL =
-  'https://raw.githubusercontent.com/shuaiplus/inkstone/refs/heads/main/package.json'
+  'https://raw.githubusercontent.com/fuzzbuster/inkstone/refs/heads/main/package.json'
 export const CLIENT_HEADER = 'X-Inkstone-Client'
 export const SESSION_COOKIE = '__Host-inkstone_session'
 export const LEGACY_SESSION_COOKIE = 'inkstone_session'

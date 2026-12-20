@@ -5,13 +5,13 @@
   "license": "LGPL-3.0-only",
   "type": "module",
   "description": "Inkstone is a self-hosted Markdown notebook that runs entirely on Cloudflare Workers.",
-  "homepage": "https://github.com/shuaiplus/inkstone#readme",
+  "homepage": "https://github.com/fuzzbuster/inkstone#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/shuaiplus/inkstone.git"
+    "url": "git+https://github.com/fuzzbuster/inkstone.git"
   },
   "bugs": {
-    "url": "https://github.com/shuaiplus/inkstone/issues"
+    "url": "https://github.com/fuzzbuster/inkstone/issues"
   },
   "engines": {
     "node": "^24.15.0"
@@ -33,6 +33,7 @@
     "typecheck": "tsc -b",
     "typecheck:force": "tsc -b --force",
     "test:unit": "vitest run --config vitest.config.ts",
+    "test:local": "node scripts/test-local.mjs",
     "i18n:check": "node scripts/check-i18n.mjs",
     "comments:check": "node scripts/check-comments.mjs",
     "test:e2e": "node scripts/e2e.mjs",

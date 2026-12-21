@@ -283,6 +283,33 @@ console.log('[tag counts]')
   }
 }
 
+console.log('[incremental sync facets]')
+{
+  const created = await owner.req('POST', '/api/notes', { content: '# Sync facets\n\n#sync-before' })
+  const path = `/api/notes/${created.data?.id}`
+  const initial = await owner.req('GET', '/api/sync?since=0')
+  const first = await owner.req('PATCH', path, { rev: created.data?.rev, content: 'Edited text #sync-before' })
+  const delta = await owner.req('GET', `/api/sync?since=${initial.data?.cursor}`)
+  check('a text-only edit syncs its note without refreshing all folders and tags',
+    first.status === 200 && delta.status === 200 && delta.data?.facetsFull === false &&
+    delta.data?.notes?.some((note) => note.id === created.data?.id && note.rev === first.data?.rev) &&
+    delta.data?.tags?.length === 0 && delta.data?.folders?.length === 0)
+
+  const tagged = await owner.req('PATCH', path, { rev: first.data?.rev, content: 'Edited text #sync-after' })
+  const edited = await owner.req('PATCH', path, { rev: tagged.data?.rev, content: 'Another edit #sync-after' })
+  const combined = await owner.req('GET', `/api/sync?since=${delta.data?.cursor}`)
+  check('a later text edit does not hide a tag change from the same sync page',
+    edited.status === 200 && combined.status === 200 && combined.data?.facetsFull === true &&
+    combined.data?.tags?.some((tag) => tag.name === 'sync-after' && tag.count === 1) &&
+    !combined.data?.tags?.some((tag) => tag.name === 'sync-before'))
+
+  const archived = await owner.req('PATCH', path, { rev: edited.data?.rev, isArchived: true })
+  const archiveDelta = await owner.req('GET', `/api/sync?since=${combined.data?.cursor}`)
+  check('archiving still syncs corrected tag counts',
+    archived.status === 200 && archiveDelta.status === 200 && archiveDelta.data?.facetsFull === true &&
+    archiveDelta.data?.tags?.some((tag) => tag.name === 'sync-after' && tag.count === 0))
+}
+
 console.log('[trash sync]')
 if (noteId) {
   const trashed = await owner.req('DELETE', `/api/notes/${noteId}`)

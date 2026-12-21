@@ -1,0 +1,40 @@
+{
+  "baseline": {
+    "worker": {
+      "minified": 1233171,
+      "gzip": 350036
+    },
+    "client": {
+      "minified": 9664106,
+      "gzip": 3191746
+    }
+  },
+  "partyserver": {
+    "worker": {
+      "minified": 1339216,
+      "gzip": 382067
+    },
+    "client": {
+      "minified": 9768308,
+      "gzip": 3223736
+    },
+    "probe": {
+      "minified": 103638,
+      "gzip": 31763
+    }
+  },
+  "collab": {
+    "worker": {
+      "minified": 1321140,
+      "gzip": 376165
+    },
+    "client": {
+      "minified": 9764229,
+      "gzip": 3222166
+    },
+    "probe": {
+      "minified": 99559,
+      "gzip": 30289
+    }
+  }
+}

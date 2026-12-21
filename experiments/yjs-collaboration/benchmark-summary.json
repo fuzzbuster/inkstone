@@ -1,0 +1,322 @@
+{
+  "partyserver-browser": [
+    {
+      "bodyBytes": 4740,
+      "variant": "baseline",
+      "trials": 5,
+      "msMinMedianMax": [
+        711.15,
+        732.13,
+        746.02
+      ],
+      "senderPayloadBytesMinMedianMax": [
+        4890,
+        4922,
+        4954
+      ],
+      "receiverNoteAndSyncGetCounts": [
+        2
+      ],
+      "browserErrors": []
+    },
+    {
+      "bodyBytes": 4740,
+      "variant": "candidate",
+      "trials": 5,
+      "msMinMedianMax": [
+        7.16,
+        8.29,
+        12.06
+      ],
+      "senderPayloadBytesMinMedianMax": [
+        42,
+        42,
+        240
+      ],
+      "receiverNoteAndSyncGetCounts": [
+        0
+      ],
+      "browserErrors": [
+        "Permissions policy violation: unload is not allowed in this document."
+      ]
+    },
+    {
+      "bodyBytes": 71598,
+      "variant": "baseline",
+      "trials": 5,
+      "msMinMedianMax": [
+        719.42,
+        734.13,
+        757.37
+      ],
+      "senderPayloadBytesMinMedianMax": [
+        73286,
+        73318,
+        73350
+      ],
+      "receiverNoteAndSyncGetCounts": [
+        2
+      ],
+      "browserErrors": []
+    },
+    {
+      "bodyBytes": 71598,
+      "variant": "candidate",
+      "trials": 5,
+      "msMinMedianMax": [
+        8.81,
+        13.16,
+        15.75
+      ],
+      "senderPayloadBytesMinMedianMax": [
+        42,
+        42,
+        240
+      ],
+      "receiverNoteAndSyncGetCounts": [
+        0
+      ],
+      "browserErrors": [
+        "Permissions policy violation: unload is not allowed in this document."
+      ]
+    }
+  ],
+  "collab-browser": [
+    {
+      "bodyBytes": 4740,
+      "variant": "baseline",
+      "trials": 5,
+      "msMinMedianMax": [
+        663.06,
+        722.95,
+        736.96
+      ],
+      "senderPayloadBytesMinMedianMax": [
+        4890,
+        4922,
+        4954
+      ],
+      "receiverNoteAndSyncGetCounts": [
+        2
+      ],
+      "browserErrors": []
+    },
+    {
+      "bodyBytes": 4740,
+      "variant": "candidate",
+      "trials": 5,
+      "msMinMedianMax": [
+        3.96,
+        4.17,
+        32.75
+      ],
+      "senderPayloadBytesMinMedianMax": [
+        37,
+        44,
+        44
+      ],
+      "receiverNoteAndSyncGetCounts": [
+        0
+      ],
+      "browserErrors": []
+    },
+    {
+      "bodyBytes": 71598,
+      "variant": "baseline",
+      "trials": 5,
+      "msMinMedianMax": [
+        709.2,
+        737.86,
+        758.67
+      ],
+      "senderPayloadBytesMinMedianMax": [
+        73286,
+        73318,
+        73350
+      ],
+      "receiverNoteAndSyncGetCounts": [
+        2
+      ],
+      "browserErrors": []
+    },
+    {
+      "bodyBytes": 71598,
+      "variant": "candidate",
+      "trials": 5,
+      "msMinMedianMax": [
+        5.4,
+        6.77,
+        13.12
+      ],
+      "senderPayloadBytesMinMedianMax": [
+        38,
+        46,
+        46
+      ],
+      "receiverNoteAndSyncGetCounts": [
+        0
+      ],
+      "browserErrors": []
+    }
+  ],
+  "partyserver-tuned": [
+    {
+      "bodyBytes": 4740,
+      "variant": "baseline",
+      "trials": 5,
+      "msMinMedianMax": [
+        254.49,
+        429.15,
+        433.05
+      ],
+      "senderPayloadBytesMinMedianMax": [
+        4890,
+        4922,
+        4954
+      ],
+      "receiverNoteAndSyncGetCounts": [
+        2
+      ],
+      "browserErrors": []
+    },
+    {
+      "bodyBytes": 4740,
+      "variant": "candidate",
+      "trials": 5,
+      "msMinMedianMax": [
+        4.98,
+        5.88,
+        10.24
+      ],
+      "senderPayloadBytesMinMedianMax": [
+        36,
+        42,
+        42
+      ],
+      "receiverNoteAndSyncGetCounts": [
+        0
+      ],
+      "browserErrors": [
+        "Permissions policy violation: unload is not allowed in this document."
+      ]
+    },
+    {
+      "bodyBytes": 71598,
+      "variant": "baseline",
+      "trials": 5,
+      "msMinMedianMax": [
+        243.71,
+        433.08,
+        445.33
+      ],
+      "senderPayloadBytesMinMedianMax": [
+        73286,
+        73318,
+        73350
+      ],
+      "receiverNoteAndSyncGetCounts": [
+        2
+      ],
+      "browserErrors": []
+    },
+    {
+      "bodyBytes": 71598,
+      "variant": "candidate",
+      "trials": 5,
+      "msMinMedianMax": [
+        5.02,
+        5.97,
+        11.4
+      ],
+      "senderPayloadBytesMinMedianMax": [
+        36,
+        42,
+        42
+      ],
+      "receiverNoteAndSyncGetCounts": [
+        0
+      ],
+      "browserErrors": [
+        "Permissions policy violation: unload is not allowed in this document."
+      ]
+    }
+  ],
+  "collab-tuned": [
+    {
+      "bodyBytes": 4740,
+      "variant": "baseline",
+      "trials": 5,
+      "msMinMedianMax": [
+        251.43,
+        422.49,
+        434.83
+      ],
+      "senderPayloadBytesMinMedianMax": [
+        4890,
+        4922,
+        4954
+      ],
+      "receiverNoteAndSyncGetCounts": [
+        2
+      ],
+      "browserErrors": []
+    },
+    {
+      "bodyBytes": 4740,
+      "variant": "candidate",
+      "trials": 5,
+      "msMinMedianMax": [
+        4.04,
+        4.54,
+        8.35
+      ],
+      "senderPayloadBytesMinMedianMax": [
+        37,
+        44,
+        44
+      ],
+      "receiverNoteAndSyncGetCounts": [
+        0
+      ],
+      "browserErrors": []
+    },
+    {
+      "bodyBytes": 71598,
+      "variant": "baseline",
+      "trials": 5,
+      "msMinMedianMax": [
+        255.66,
+        429.36,
+        438.08
+      ],
+      "senderPayloadBytesMinMedianMax": [
+        73286,
+        73318,
+        73350
+      ],
+      "receiverNoteAndSyncGetCounts": [
+        2
+      ],
+      "browserErrors": []
+    },
+    {
+      "bodyBytes": 71598,
+      "variant": "candidate",
+      "trials": 5,
+      "msMinMedianMax": [
+        5.3,
+        5.9,
+        10.96
+      ],
+      "senderPayloadBytesMinMedianMax": [
+        38,
+        46,
+        46
+      ],
+      "receiverNoteAndSyncGetCounts": [
+        0
+      ],
+      "browserErrors": []
+    }
+  ]
+}

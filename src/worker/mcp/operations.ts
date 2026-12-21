@@ -1,5 +1,8 @@
 import { sha256Hex } from '../lib/encoding'
 import { ApiError } from '../lib/errors'
+import { isValidId } from '../lib/id'
+
+const PUBLIC_CREATE_HASH_PREFIX = 'v2:'
 
 interface OperationRow {
   tool: string
@@ -18,13 +21,15 @@ export async function runIdempotent<T>(options: {
   userId: string
   operationId: string
   tool: string
-  request: unknown
+  request: object
+  legacyIdField?: string
   recovery?: Record<string, unknown>
   recover?: (recovery: Record<string, unknown> | undefined) => Promise<T | null>
   execute: () => Promise<T>
 }): Promise<T> {
   const operationId = normalizeOperationId(options.operationId)
-  const requestHash = await sha256Hex(stableJson(options.request))
+  const hash = await sha256Hex(stableJson(options.request))
+  const requestHash = options.legacyIdField ? PUBLIC_CREATE_HASH_PREFIX + hash : hash
   const pending: PendingOperation = { pending: true, recovery: options.recovery }
   const inserted = await options.db.prepare(
     `INSERT OR IGNORE INTO mcp_operations
@@ -45,7 +50,14 @@ export async function runIdempotent<T>(options: {
          FROM mcp_operations WHERE user_id = ?1 AND operation_id = ?2`,
     ).bind(options.userId, operationId).first<OperationRow>()
     if (!existing) throw ApiError.conflict('Operation state changed; retry the call')
-    if (existing.tool !== options.tool || existing.request_hash !== requestHash) {
+    const matchesRequest = existing.tool === options.tool && (
+      existing.request_hash === requestHash
+      || (options.legacyIdField && (
+        existing.request_hash === hash
+        || await matchesLegacyCreateRequest(existing, options.request, options.legacyIdField)
+      ))
+    )
+    if (!matchesRequest) {
       throw ApiError.conflict('operation_id was already used with different arguments')
     }
     const stored = parseJson(existing.response_json)
@@ -82,6 +94,15 @@ export async function runIdempotent<T>(options: {
     throw error
   }
   return result
+}
+
+async function matchesLegacyCreateRequest(row: OperationRow, request: object, idField: string): Promise<boolean> {
+  if (row.request_hash.startsWith(PUBLIC_CREATE_HASH_PREFIX) || (request as Record<string, unknown>)[idField] !== undefined) {
+    return false
+  }
+  const stored = parseJson(row.response_json)
+  const id = isPending(stored) ? stored.recovery?.[idField] : (stored as { id?: unknown } | null)?.id
+  return isValidId(id) && row.request_hash === await sha256Hex(stableJson({ ...request, [idField]: id }))
 }
 
 export async function purgeExpiredMcpOperations(

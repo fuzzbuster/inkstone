@@ -6,7 +6,7 @@ import { stringify as stringifyYaml } from 'yaml'
 import { readAttachmentObject } from '../attachments/backend'
 import { drainAttachmentCleanup } from '../attachments/cleanup'
 import { attachmentCleanupTarget, attachmentObjectKey, type AttachmentObjectStorage } from '../attachments/keys'
-import { persistAttachmentWithinQuota } from '../attachments/storage'
+import { persistAttachmentWithinQuota, sanitizeAttachmentFilename } from '../attachments/storage'
 import { runBackup } from '../backup/engine'
 import { folderPromotionConflicts, promoteFolderContents } from '../db/folder-promotion'
 import { readNoteBody } from '../db/note-bodies'
@@ -233,16 +233,18 @@ export async function createMcpFolder(
 ) {
   const id = input.folderId ?? newId()
   if (!isValidId(id)) throw ApiError.badRequest('folder_id must be a valid Inkstone id')
-  const request = { ...input, folderId: id }
   return runIdempotent({
     db: context.env.DB,
     userId: context.userId,
     operationId: input.operationId,
     tool: 'create_folder',
-    request,
+    request: input,
+    legacyIdField: 'folderId',
     recovery: { folderId: id },
-    recover: async () => {
-      const folder = await loadFolderOrNull(context.env.DB, context.userId, id)
+    recover: async (recovery) => {
+      const folderId = recovery?.folderId
+      if (!isValidId(folderId)) return null
+      const folder = await loadFolderOrNull(context.env.DB, context.userId, folderId)
       if (!folder) return null
       const matches = folder.parent_id === (input.parentId ?? null)
         && folder.name.toLowerCase() === normalizeFolderName(input.name).toLowerCase()
@@ -285,10 +287,13 @@ export async function createMcpTag(
     userId: context.userId,
     operationId: input.operationId,
     tool: 'create_tag',
-    request: { ...input, tagId: id },
+    request: input,
+    legacyIdField: 'tagId',
     recovery: { tagId: id },
-    recover: async () => {
-      const tag = await loadTagOrNull(context.env.DB, context.userId, id)
+    recover: async (recovery) => {
+      const tagId = recovery?.tagId
+      if (!isValidId(tagId)) return null
+      const tag = await loadTagOrNull(context.env.DB, context.userId, tagId)
       if (!tag) return null
       const matches = tag.name.toLowerCase() === normalizeTagName(input.name).toLowerCase()
         && tag.color === organizerColorOrNull(input.color)
@@ -787,11 +792,14 @@ export async function uploadMcpAttachment(
     userId: context.userId,
     operationId: input.operationId,
     tool: 'upload_attachment',
-    request: { ...input, attachmentId: id },
+    request: input,
+    legacyIdField: 'attachmentId',
     recovery: { attachmentId: id },
-    recover: async () => {
-      const row = await loadAttachmentMeta(context.env.DB, context.userId, id)
-      if (!row || row.note_id !== (input.noteId ?? null) || row.filename !== input.filename
+    recover: async (recovery) => {
+      const attachmentId = recovery?.attachmentId
+      if (!isValidId(attachmentId)) return null
+      const row = await loadAttachmentMeta(context.env.DB, context.userId, attachmentId)
+      if (!row || row.note_id !== (input.noteId ?? null) || row.filename !== sanitizeAttachmentFilename(input.filename)
         || row.size !== bytes.byteLength || row.sha256 !== digest) return null
       return {
         id: row.id,

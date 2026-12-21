@@ -101,6 +101,7 @@ mcpAuthorizeRoutes.post('/authorize', async (c) => {
   const identity = await getMcpCredentialIdentity(c.env.DB, user.id, c.get('sessionId'))
   if (!identity) return html(c, errorPage(copy.sessionExpired, locale, c.req.url), 401)
   const credentialVersion = identity.credential_version
+  const grantVersion = identity.oauth_version === null ? {} : { oauthVersion: identity.oauth_version }
   const { redirectTo } = await c.env.OAUTH_PROVIDER!.completeAuthorization({
     request: parsed,
     userId: user.id,
@@ -109,12 +110,14 @@ mcpAuthorizeRoutes.post('/authorize', async (c) => {
       clientName: client.clientName || 'MCP client',
       clientUri: client.clientUri || null,
       credentialVersion,
+      ...grantVersion,
     },
     props: {
       userId: user.id,
       role: user.role,
       scopes,
       credentialVersion,
+      ...grantVersion,
     },
   })
   return Response.redirect(

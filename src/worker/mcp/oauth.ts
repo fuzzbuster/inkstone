@@ -7,15 +7,18 @@ import { initializeDatabase } from '../db/schema'
 import type { Env } from '../env'
 import { ApiError } from '../lib/errors'
 import { consumeAttemptBudget, ThrottleError } from '../lib/throttle'
-import { verifyMcpApiKey } from './api-keys'
+import { parseApiKey, verifyMcpApiKey } from './api-keys'
 import { getMcpCredentialIdentity } from './credentials'
+import { MCP_OAUTH_GRANT_ID, MCP_OAUTH_REFRESH_TTL_SECONDS } from './grants'
 import { limitMcpRequest } from './request'
 import { createInkstoneMcpServer, type McpAuthProps } from './server'
 import { isMcpEnabled } from './settings'
 
 const app = createApp()
 
-export class InkstoneMcpApi extends WorkerEntrypoint<Env, McpAuthProps> {
+type OAuthAuthProps = McpAuthProps & { oauthVersion?: string | null }
+
+export class InkstoneMcpApi extends WorkerEntrypoint<Env, OAuthAuthProps> {
   async fetch(request: Request): Promise<Response> {
     const database = await initializeDatabase(this.env)
     if (!await isMcpEnabled(this.env.DB)) {
@@ -23,9 +26,16 @@ export class InkstoneMcpApi extends WorkerEntrypoint<Env, McpAuthProps> {
     }
     const auth = this.ctx.props
     if (!isAuthProps(auth)) return Response.json({ error: 'Invalid OAuth grant' }, { status: 401 })
-    const user = await getMcpCredentialIdentity(this.env.DB, auth.userId)
-    if (!user || (auth.credentialVersion ?? null) !== user.credential_version) {
-      return Response.json({ error: 'invalid_token' }, { status: 401 })
+    const bearer = request.headers.get('Authorization')?.slice(7) ?? ''
+    const [tokenUserId, grantId] = bearer.split(':')
+    const oauth = !parseApiKey(bearer)
+    if (oauth && (tokenUserId !== auth.userId || !MCP_OAUTH_GRANT_ID.test(grantId))) {
+      return invalidMcpAccessToken(request)
+    }
+    const user = await getMcpCredentialIdentity(this.env.DB, auth.userId, undefined, grantId)
+    if (!user || (auth.credentialVersion ?? null) !== user.credential_version ||
+        (oauth && (auth.oauthVersion ?? null) !== user.oauth_version)) {
+      return invalidMcpAccessToken(request)
     }
 
     const requestUrl = new URL(request.url)
@@ -105,13 +115,14 @@ function providerForOrigin(origin: string, env: Env): OAuthProvider<Env> {
     allowImplicitFlow: false,
     allowPlainPKCE: false,
     accessTokenTTL: 60 * 60,
-    refreshTokenTTL: 30 * 24 * 60 * 60,
+    refreshTokenTTL: MCP_OAUTH_REFRESH_TTL_SECONDS,
     clientRegistrationTTL: 90 * 24 * 60 * 60,
-    tokenExchangeCallback: async ({ userId, props, requestedScope }) => {
-      const user = await getMcpCredentialIdentity(env.DB, userId)
+    tokenExchangeCallback: async ({ userId, grantId, props, requestedScope }) => {
+      const user = await getMcpCredentialIdentity(env.DB, userId, undefined, grantId)
       if (!isAuthProps(props) || props.userId !== userId ||
-          !user || (props.credentialVersion ?? null) !== user.credential_version) {
-        throw new OAuthError('invalid_grant', { description: 'Inkstone credentials changed. Authorize again.' })
+          !user || (props.credentialVersion ?? null) !== user.credential_version ||
+          (props.oauthVersion ?? null) !== user.oauth_version) {
+        throw new OAuthError('invalid_grant', { description: 'Inkstone authorization is no longer valid. Authorize again.' })
       }
       return { accessTokenProps: { ...props, scopes: props.scopes.filter((scope) => requestedScope.includes(scope)) } }
     },
@@ -178,12 +189,24 @@ function configuredOrigin(value?: string): string | null {
   }
 }
 
-function isAuthProps(value: unknown): value is McpAuthProps {
+function invalidMcpAccessToken(request: Request): Response {
+  const { origin, pathname } = new URL(request.url)
+  return Response.json({ error: 'invalid_token' }, {
+    status: 401,
+    headers: {
+      'Cache-Control': 'no-store',
+      'WWW-Authenticate': `Bearer error="invalid_token", resource_metadata="${origin}/.well-known/oauth-protected-resource${pathname}"`,
+    },
+  })
+}
+
+function isAuthProps(value: unknown): value is OAuthAuthProps {
   if (!value || typeof value !== 'object') return false
-  const props = value as Partial<McpAuthProps>
+  const props = value as Partial<OAuthAuthProps>
   return typeof props.userId === 'string' &&
     (props.role === 'owner' || props.role === 'member') &&
     (props.credentialVersion == null || typeof props.credentialVersion === 'string') &&
+    (props.oauthVersion == null || typeof props.oauthVersion === 'string') &&
     Array.isArray(props.scopes) &&
     props.scopes.every((scope) => typeof scope === 'string')
 }

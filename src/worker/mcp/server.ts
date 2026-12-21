@@ -684,7 +684,7 @@ export function createInkstoneMcpServer(options: InkstoneMcpServerOptions): McpS
       items.map((item) => ({
         noteId: item.note_id,
         expectedRev: item.expected_rev,
-        folderId: item.folder_id,
+        ...('folder_id' in item ? { folderId: item.folder_id } : {}),
         starred: item.starred,
         archived: item.archived,
         pinned: item.pinned,

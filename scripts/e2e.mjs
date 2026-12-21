@@ -1656,7 +1656,26 @@ console.log('[MCP request limits and delegated permissions]')
   check('MCP rejects batches beyond 16 messages', bounded.status === 413)
   await bounded.body?.cancel()
 
-  const note = await owner.req('POST', '/api/notes', { title: 'MCP permission fixture', content: 'Disposable note' })
+  const folder = await owner.req('POST', '/api/folders', { name: 'MCP organization fixture' })
+  const note = await owner.req('POST', '/api/notes', {
+    title: 'MCP permission fixture', content: 'Disposable note', folderId: folder.data.id,
+  })
+  const pin = {
+    operation_id: crypto.randomUUID(),
+    items: [{ note_id: note.data.id, expected_rev: note.data.rev, pinned: true }],
+  }
+  const pinned = await mcpTool(editor.data?.token, 'bulk_organize_notes', pin)
+  const pinnedNote = await owner.req('GET', `/api/notes/${note.data.id}`)
+  check('MCP bulk pin leaves the existing folder alone', pinned?.structuredContent?.data?.results[0]?.ok === true
+    && pinnedNote.data?.folderId === folder.data.id && pinnedNote.data?.isPinned === true)
+  const moved = await mcpTool(editor.data?.token, 'bulk_organize_notes', {
+    operation_id: crypto.randomUUID(),
+    items: [{ note_id: note.data.id, expected_rev: pinnedNote.data.rev, folder_id: null }],
+  })
+  const rootNote = await owner.req('GET', `/api/notes/${note.data.id}`)
+  check('MCP bulk organize moves the note to the root when folder_id is null',
+    moved?.structuredContent?.data?.results[0]?.ok === true && rootNote.data?.folderId === null)
+  await owner.req('DELETE', `/api/folders/${folder.data.id}`)
   const upload = await mcpTool(editor.data?.token, 'upload_attachment', {
     operation_id: crypto.randomUUID(), note_id: note.data.id, filename: 'fixture.txt', mime: 'text/plain',
     data: Buffer.from('Disposable attachment').toString('base64'),

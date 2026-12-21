@@ -15,6 +15,8 @@ const nodeTests = [
   'tests/export-lease.test.ts',
   'tests/folder-promotion.test.ts',
   'tests/image-attachment-routes.test.ts',
+  'tests/mcp-generated-id-retry.test.ts',
+  'tests/mcp-oauth-revocation.test.ts',
   'tests/note-content-limit.test.ts',
   'tests/note-body-search.test.ts',
   'tests/note-body-storage.test.ts',

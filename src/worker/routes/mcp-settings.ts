@@ -19,6 +19,7 @@ import {
   revokeMcpApiKey,
 } from '../mcp/api-keys'
 import { getMcpCredentialIdentity } from '../mcp/credentials'
+import { listRevokedMcpGrantIds, markMcpGrantRevoked, MCP_OAUTH_GRANT_ID, rotateMcpOAuthVersion } from '../mcp/grants'
 import {
   getMcpPreferences,
   isMcpEnabled,
@@ -32,15 +33,16 @@ mcpSettingsRoutes.use('*', requireAuth)
 
 mcpSettingsRoutes.get('/', async (c) => {
   const user = c.get('user')
-  const [preferences, apiKeys, aiSearch, identity] = await Promise.all([
+  const [preferences, apiKeys, aiSearch, identity, revokedGrantIds] = await Promise.all([
     getMcpPreferences(c.env.DB, user.id),
     listMcpApiKeys(c.env.DB, user.id),
     getAiSearchStatus(c.env.DB, c.env, user.id),
     getMcpCredentialIdentity(c.env.DB, user.id, c.get('sessionId')),
+    listRevokedMcpGrantIds(c.env.DB, user.id),
   ])
   if (!identity) throw ApiError.unauthenticated()
   const grants = c.env.OAUTH_PROVIDER
-    ? await collectGrants(c.env.OAUTH_PROVIDER, user.id, identity.credential_version)
+    ? await collectGrants(c.env.OAUTH_PROVIDER, user.id, identity.credential_version, identity.oauth_version, revokedGrantIds)
     : []
   const origin = configuredOrigin(c.req.raw, c.env.PUBLIC_URL)
   return c.json({
@@ -149,17 +151,23 @@ mcpSettingsRoutes.post('/ai-search/clear', async (c) => {
 
 mcpSettingsRoutes.delete('/grants/:id', async (c) => {
   if (!c.env.OAUTH_PROVIDER) throw new ApiError(503, 'internal', 'OAuth is unavailable')
-  await c.env.OAUTH_PROVIDER.revokeGrant(c.req.param('id'), c.get('userId'))
+  const grantId = c.req.param('id')
+  if (!MCP_OAUTH_GRANT_ID.test(grantId)) throw ApiError.badRequest('Invalid OAuth grant ID')
+  const userId = c.get('userId')
+  await markMcpGrantRevoked(c.env.DB, userId, grantId)
+  await c.env.OAUTH_PROVIDER.revokeGrant(grantId, userId)
   return c.json({ ok: true })
 })
 
 mcpSettingsRoutes.post('/grants/revoke-all', async (c) => {
   if (!c.env.OAUTH_PROVIDER) throw new ApiError(503, 'internal', 'OAuth is unavailable')
-  const grants = await collectGrantIds(c.env.OAUTH_PROVIDER, c.get('userId'))
+  const userId = c.get('userId')
+  const grants = await collectGrantIds(c.env.OAUTH_PROVIDER, userId)
+  await rotateMcpOAuthVersion(c.env.DB, userId)
   for (let offset = 0; offset < grants.length; offset += 25) {
     await Promise.all(
       grants.slice(offset, offset + 25)
-        .map((id) => c.env.OAUTH_PROVIDER!.revokeGrant(id, c.get('userId'))),
+        .map((id) => c.env.OAUTH_PROVIDER!.revokeGrant(id, userId)),
     )
   }
   return c.json({ ok: true, revoked: grants.length })
@@ -169,12 +177,17 @@ async function collectGrants(
   oauth: NonNullable<AppBindings['Bindings']['OAUTH_PROVIDER']>,
   userId: string,
   credentialVersion: string | null,
+  oauthVersion: string | null,
+  revokedGrantIds: Set<string>,
 ): Promise<Array<Record<string, unknown>>> {
   const output: Array<Record<string, unknown>> = []
   let cursor: string | undefined
   do {
     const page = await oauth.listUserGrants(userId, { limit: 100, cursor })
-    output.push(...page.items.filter((grant) => (grant.metadata?.credentialVersion ?? null) === credentialVersion).map((grant) => ({
+    const active = page.items.filter((grant) => !revokedGrantIds.has(grant.id) &&
+      (grant.metadata?.credentialVersion ?? null) === credentialVersion &&
+      (grant.metadata?.oauthVersion ?? null) === oauthVersion)
+    output.push(...active.map((grant) => ({
       id: grant.id,
       clientId: grant.clientId,
       clientName: typeof grant.metadata?.clientName === 'string' ? grant.metadata.clientName : 'MCP client',

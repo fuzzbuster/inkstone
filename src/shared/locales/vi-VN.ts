@@ -314,6 +314,8 @@ export const VI_VN_MESSAGES = {
     "common.words": " từ",
     "common.zoom_in": "Phóng to",
     "common.zoom_out": "Thu nhỏ",
+    "editor.edit_table_cell": "Chỉnh sửa ô ở hàng {row}, cột {column}",
+    "editor.live_table_hint": "Nhấp vào ô để sửa. Giữ Alt khi nhấp để sửa Markdown.",
     "editor.column_1_column_2_column_3": "| Cột 1 | Cột 2 | Cột 3 |",
     "editor.create_new_note": "Tạo ghi chú mới",
     "editor.start_writing": "Bắt đầu viết…",

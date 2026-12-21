@@ -1,6 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
+import { EditorState } from '@codemirror/state';
+import { EditorView } from '@codemirror/view';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderMarkdownBlocks } from '../lib/markdown/renderer';
 import { mergeSettings, mergeSettingsPatch } from '@shared/constants';
+import { livePreview } from './live-preview';
 
 describe('live preview Markdown compatibility', () => {
     it('defaults to live rendering and preserves an explicit opt-out across settings updates', () => {
@@ -36,5 +40,83 @@ describe('live preview Markdown compatibility', () => {
         expect(html).not.toContain('<script');
         expect(html).not.toContain('SECRET_COMMENT');
         expect(blocks.find((block) => block.html.includes('Visible'))?.startLine).toBe(2);
+    });
+});
+
+
+describe('editing rendered blocks', () => {
+    let view: EditorView;
+    beforeEach(() => {
+        vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+    });
+    afterEach(() => {
+        view?.destroy();
+        vi.unstubAllGlobals();
+    });
+    function editor(doc: string, anchor = 0) {
+        view = new EditorView({
+            parent: document.body,
+            state: EditorState.create({
+                doc,
+                selection: { anchor },
+                extensions: [markdown({ base: markdownLanguage }), livePreview(() => {})],
+            }),
+        });
+        return view;
+    }
+
+    it('retains a code frame on the editable source lines', () => {
+        const source = '```bash\necho one\n```';
+        editor(source, source.indexOf('one'));
+        expect(view.dom.querySelector('.cm-live-block pre')).not.toBeNull();
+        view.focus();
+        expect(view.dom.querySelector('.cm-live-block pre')).toBeNull();
+        const framed = Array.from(view.dom.querySelectorAll('.cm-line.cm-md-codeblock-line'));
+        expect(framed.map((line) => line.textContent)).toEqual(['```bash', 'echo one', '```']);
+        const position = source.indexOf('one');
+        view.dispatch({ changes: { from: position, to: position + 3, insert: 'two' }, userEvent: 'input.type' });
+        expect(view.dom.querySelector('.cm-md-codeblock-line:not(.cm-md-codeblock-open, .cm-md-codeblock-close)')?.textContent).toBe('echo two');
+    });
+
+    it('edits only the selected Markdown table cell and keeps its neighbors rendered', async () => {
+        const source = '| Head | Next |\n|---|---|\n| **Old** | a\\|b |';
+        editor(source);
+        view.dom.querySelector<HTMLTableCellElement>('tbody td')!.click();
+        const input = view.dom.querySelector<HTMLInputElement>('td input')!;
+        expect(input.value).toBe('**Old**');
+        expect(view.dom.querySelector('td + td')?.textContent).toBe('a|b');
+        input.value = '**New** | value';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        expect(view.state.doc.toString()).toBe('| Head | Next |\n|---|---|\n| **New** \\| value | a\\|b |');
+        expect(view.dom.querySelector('td input')).toBe(input);
+
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+        const next = view.dom.querySelector<HTMLInputElement>('td + td input')!;
+        expect(next.value).toBe('a\\|b');
+        next.value = 'discarded';
+        next.dispatchEvent(new Event('input', { bubbles: true }));
+        next.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        await vi.waitFor(() => expect(view.dom.querySelector('td strong')?.textContent).toBe('New'));
+        expect(view.dom.querySelector('td + td')?.textContent).toBe('a|b');
+    });
+
+    it('uses source editing when hidden Markdown can shift the rendered cells', () => {
+        const source = '| A | B |\n|---|---|\n| %% hidden | %% Visible | Other |';
+        editor(source);
+        const table = view.dom.querySelector('table')!;
+        expect(table.rows[1]?.cells[0]?.textContent).toBe('Visible');
+        expect(table.rows[0]?.cells[0]?.tabIndex).toBe(-1);
+    });
+
+    it('can clear a heading cell without breaking an unpadded table', async () => {
+        editor('First | Second\n--- | ---\nBody | Value');
+        view.dom.querySelector<HTMLTableCellElement>('th')!.click();
+        const input = view.dom.querySelector<HTMLInputElement>('th input')!;
+        input.value = '';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        expect(view.state.doc.toString()).toContain('|  | Second\n');
+        input.blur();
+        await vi.waitFor(() => expect(view.dom.querySelector('th + th')?.textContent).toBe('Second'));
+        expect(view.dom.querySelector('th')?.textContent).toBe('');
     });
 });

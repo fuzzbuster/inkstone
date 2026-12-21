@@ -313,6 +313,8 @@ export const ZH_CN_MESSAGES = {
     "common.words": "字",
     "common.zoom_in": "放大",
     "common.zoom_out": "缩小",
+    "editor.edit_table_cell": "编辑第 {row} 行第 {column} 列",
+    "editor.live_table_hint": "点击编辑单元格，按住 Alt 点击编辑 Markdown。",
     "editor.column_1_column_2_column_3": "| 列 1 | 列 2 | 列 3 |",
     "editor.create_new_note": "创建新笔记",
     "editor.start_writing": "开始写点什么…",

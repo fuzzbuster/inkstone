@@ -596,3 +596,15 @@
   [data-editor-layout='split'] > div { min-height: 0; }
   .editor-toolbar button { min-width: 44px; min-height: 44px; }
 }
+
+.ink-editor .cm-live-cell-input {
+  display: block;
+  width: 100%;
+  min-width: 4ch;
+  color: inherit;
+  font: inherit;
+  background: transparent;
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--r-xs);
+}

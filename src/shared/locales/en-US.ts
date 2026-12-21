@@ -312,6 +312,8 @@ export const EN_US_MESSAGES = {
     "common.words": " words",
     "common.zoom_in": "Zoom in",
     "common.zoom_out": "Zoom out",
+    "editor.edit_table_cell": "Edit cell, row {row}, column {column}",
+    "editor.live_table_hint": "Click a cell to edit. Alt-click to edit Markdown.",
     "editor.column_1_column_2_column_3": "| Column 1 | Column 2 | Column 3 |",
     "editor.create_new_note": "Create new note",
     "editor.start_writing": "Start writing…",

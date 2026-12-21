@@ -1,5 +1,5 @@
 import { StateEffect, StateField, type EditorState, type Extension, type Range } from '@codemirror/state';
-import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet } from '@codemirror/view';
+import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view';
 import { syntaxTree } from '@codemirror/language';
 import { searchPanelOpen } from '@codemirror/search';
 import { parseWikiTarget, renderMarkdownBlocks, type Heading, type MarkdownBlock } from '../lib/markdown/renderer';
@@ -11,14 +11,19 @@ import { decodeDataValue } from '../lib/markdown/data-attr';
 import { findNoteByTitle, useNotes } from '../store/notes';
 import { useUi } from '../store/ui';
 import { selectMarkdownTab, moveMarkdownTabFocus } from '../features/preview/markdown-tabs';
+import { editLiveTableCell, tableCellChange } from './live-table';
 
 const focusChanged = StateEffect.define<boolean>();
 const refresh = StateEffect.define<boolean>();
+const codeLine = Decoration.line({ class: 'cm-md-codeblock-line' });
+const codeOpen = Decoration.line({ class: 'cm-md-codeblock-line cm-md-codeblock-open' });
+const codeClose = Decoration.line({ class: 'cm-md-codeblock-line cm-md-codeblock-close' });
+const codeSingle = Decoration.line({ class: 'cm-md-codeblock-line cm-md-codeblock-open cm-md-codeblock-close' });
 
 class RenderedBlock extends WidgetType {
     constructor(readonly block: MarkdownBlock, readonly source: string, readonly revision: number, readonly title: string, readonly onEditDrawing?: (line: number, source: string) => void) { super(); }
     eq(other: RenderedBlock) {
-        return this.block.html === other.block.html && this.block.startLine === other.block.startLine
+        return this.block.editableTable === other.block.editableTable && this.block.html === other.block.html && this.block.startLine === other.block.startLine
             && this.block.endLine === other.block.endLine && this.revision === other.revision && this.title === other.title
             && (!this.block.html.includes('data-embed-target') || this.source === other.source);
     }
@@ -27,7 +32,13 @@ class RenderedBlock extends WidgetType {
         host.className = 'ink-prose cm-live-block';
         host.dataset.font = useSession.getState().settings.appearance.proseFont;
         host.innerHTML = this.block.html;
-        host.title = t('workspace.live_preview_hint');
+        const table = this.block.editableTable ? host.querySelector<HTMLTableElement>(':scope > .table-wrap > table') : null;
+        host.title = t(table ? 'editor.live_table_hint' : 'workspace.live_preview_hint');
+        const firstCell = table?.rows[0]?.cells[0];
+        if (firstCell) firstCell.tabIndex = 0;
+        const editCell = (cell: HTMLTableCellElement) => cell.closest('table') === table
+            && editLiveTableCell(view, host, cell, this.block.startLine, this.block.endLine,
+                () => view.dispatch({ effects: refresh.of(false) }));
         let alive = true;
         const observer = new ResizeObserver(() => view.requestMeasure());
         observer.observe(host);
@@ -46,6 +57,11 @@ class RenderedBlock extends WidgetType {
             if (alive) view.requestMeasure();
         };
         void prepare().catch(() => { if (alive) view.requestMeasure(); });
+        host.addEventListener('mousedown', (event) => {
+            const target = event.target as HTMLElement;
+            if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.altKey && !target.closest('input')
+                && table?.contains(target.closest('td, th'))) event.preventDefault();
+        });
         host.addEventListener('click', (event) => {
             const target = event.target as HTMLElement;
             const drawing = getDrawingEditTarget(target, host);
@@ -92,6 +108,12 @@ class RenderedBlock extends WidgetType {
                 return;
             }
             if ((event.metaKey || event.ctrlKey) && target.closest('a[href]')) return;
+            if (target.closest('.cm-live-cell-input')) return;
+            const cell = target.closest<HTMLTableCellElement>('td, th');
+            if (cell && !event.altKey && !event.metaKey && !event.ctrlKey && editCell(cell)) {
+                event.preventDefault();
+                return;
+            }
             event.preventDefault();
             const mapped = target.closest<HTMLElement>('[data-line]');
             const n = Math.max(this.block.startLine + 1, Math.min(this.block.endLine, Number(mapped?.dataset.line ?? this.block.startLine) + 1));
@@ -103,6 +125,10 @@ class RenderedBlock extends WidgetType {
                 view.dispatch({ selection: { anchor: pos }, userEvent: 'select.pointer' });
         });
         host.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter' && event.target instanceof HTMLTableCellElement && editCell(event.target)) {
+                event.preventDefault();
+                return;
+            }
             const tab = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-tab-button]');
             if (tab && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) { event.preventDefault(); moveMarkdownTabFocus(tab, event.key); }
         });
@@ -153,7 +179,8 @@ export function livePreview(onHeadings: (headings: Heading[]) => void, getTitle:
             const mapped = tr.docChanged ? value.blocks.flatMap((block) => {
                 const from = tr.startState.doc.line(block.startLine + 1).from;
                 const to = tr.startState.doc.line(Math.min(block.endLine, tr.startState.doc.lines)).to;
-                if (tr.changes.touchesRange(from, to)) return [];
+                if (tr.changes.touchesRange(from, to) && !(block.editableTable
+                    && tr.annotation(tableCellChange) === block.startLine)) return [];
                 const startLine = tr.state.doc.lineAt(tr.changes.mapPos(from, 1)).number - 1;
                 const delta = startLine - block.startLine;
                 return [{ ...block, startLine,
@@ -184,10 +211,11 @@ export function livePreview(onHeadings: (headings: Heading[]) => void, getTitle:
             });
             queueMicrotask(() => { const value = view.state.field(field, false); if (value) onHeadings(value.headings); });
         }
-        update(update: { docChanged: boolean; state: EditorState }) {
+        update(update: ViewUpdate) {
             if (update.docChanged) {
                 clearTimeout(this.parseTimer);
-                this.parseTimer = window.setTimeout(() => this.view.dispatch({ effects: refresh.of(false) }), 90);
+                if (update.transactions.some((tr) => tr.docChanged && tr.annotation(tableCellChange) === undefined))
+                    this.parseTimer = window.setTimeout(() => this.view.dispatch({ effects: refresh.of(false) }), 90);
             }
             const headings = update.state.field(field).headings;
             queueMicrotask(() => { if (this.view.state.field(field, false)) onHeadings(headings); });
@@ -207,6 +235,20 @@ export function livePreview(onHeadings: (headings: Heading[]) => void, getTitle:
         build(view: EditorView) {
             const ranges: Range<Decoration>[] = [];
             for (const { from, to } of view.visibleRanges) syntaxTree(view.state).iterate({ from, to, enter(node) {
+                if (node.name === 'FencedCode') {
+                    const doc = view.state.doc;
+                    const first = doc.lineAt(node.from).number;
+                    const last = doc.lineAt(node.to).number;
+                    const start = doc.lineAt(Math.max(from, node.from)).number;
+                    const end = doc.lineAt(Math.min(to, node.to)).number;
+                    for (let line = start; line <= end; line++) {
+                        const decoration = line === first
+                            ? (first === last ? codeSingle : codeOpen)
+                            : line === last ? codeClose : codeLine;
+                        const { from } = doc.line(line);
+                        ranges.push(decoration.range(from));
+                    }
+                }
                 const cls = node.name === 'StrongEmphasis' ? 'cm-live-strong' : node.name === 'Emphasis' ? 'cm-live-em' : /^ATXHeading/.test(node.name) ? 'cm-live-heading' : '';
                 if (cls) ranges.push(Decoration.mark({ class: cls }).range(node.from, node.to));
             } });

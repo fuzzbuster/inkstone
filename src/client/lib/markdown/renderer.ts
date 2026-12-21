@@ -660,12 +660,15 @@ export interface MarkdownBlock {
     startLine: number;
     endLine: number;
     html: string;
+    editableTable: boolean;
 }
 
 export function renderMarkdownBlocks(source: string): { blocks: MarkdownBlock[]; headings: Heading[] } {
     const env = emptyEnvironment(source);
-    const tokens = md.parse(stripObsidianComments(source), env);
+    const markdown = stripObsidianComments(source);
+    const tokens = md.parse(markdown, env);
     const blocks: MarkdownBlock[] = [];
+    let visibleLines: string[] | undefined;
     for (let i = 0; i < tokens.length; i++) {
         const token = tokens[i]!;
         if (!token.map || token.level !== 0 || token.nesting === -1) continue;
@@ -676,7 +679,14 @@ export function renderMarkdownBlocks(source: string): { blocks: MarkdownBlock[];
         }
         const raw = md.renderer.render(tokens.slice(i, end), md.options, env);
         const html = materializeTrustedMarkdown(DOMPurify.sanitize(raw, PURIFY_CONFIG), env);
-        if (html.trim()) blocks.push({ startLine: token.map[0], endLine: token.map[1], html });
+        const [startLine, endLine] = token.map;
+        let editableTable = false;
+        if (token.type === 'table_open') {
+            visibleLines ??= markdown === source ? env.sourceLines : markdown.split(/\r\n|\r|\n/);
+            editableTable = env.sourceLines.slice(startLine, endLine).every((line, offset) =>
+                line === visibleLines![startLine + offset] && !/<\/?(?:table|thead|tbody|tfoot|tr|th|td)\b/i.test(line));
+        }
+        if (html.trim()) blocks.push({ startLine, endLine, html, editableTable });
         i = end - 1;
     }
     return { blocks, headings: env.headings };

@@ -1,6 +1,6 @@
 import { EditorSelection, EditorState } from '@codemirror/state'
 import { describe, expect, it } from 'vitest'
-import { completeCodeFenceOnEnter, insertMathBlock, setHeading, toggleComment } from './commands'
+import { completeCodeFenceOnEnter, insertHorizontalRule, insertMathBlock, setHeading, toggleComment } from './commands'
 import { renderMarkdown } from '../lib/markdown/renderer'
 
 function runFenceCompletion(doc: string, cursor = doc.length) {
@@ -35,6 +35,19 @@ describe('toolbar formatting commands', () => {
     expect(state.doc.toString()).toBe('Title\nBody\nSection')
     expect(state.sliceDoc(state.selection.main.from, state.selection.main.to)).toBe('Title\nBody\nSection')
     expect(setHeading(0)({ state, dispatch: () => {} })).toBe(false)
+  })
+
+  it.each([
+    ['Paragraph before divider', 'Paragraph before divider'.length, 1],
+    ['Paragraph before divider\n', 'Paragraph before divider\n'.length, 1],
+    ['\nFirst paragraph\n\n---\n', 0, 2],
+  ])('inserts a thematic break from the toolbar in %j', (doc, cursor, dividerCount) => {
+    let state = EditorState.create({ doc, selection: EditorSelection.cursor(cursor) })
+    insertHorizontalRule({ state, dispatch: (transaction) => { state = transaction.state } })
+    const { html } = renderMarkdown(state.doc.toString())
+    expect(html.match(/<hr>/g) ?? []).toHaveLength(dividerCount)
+    expect(html).toContain('<p>')
+    expect(html).not.toContain('<h2')
   })
 
   it('preserves selected math inside a renderable block in the middle of a paragraph', () => {

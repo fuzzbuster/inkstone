@@ -1,4 +1,8 @@
 type ReadingPosition = { top: number; max: number }
+type EditorSelectionSnapshot = { key: string; anchor: number; head: number }
+
+const DISCARDED_EDITOR_SELECTION_KEY = 'inkstone:discarded-editor-selection'
+let discardedEditorSelection = loadDiscardedEditorSelection()
 
 export function readingPositionKey(userId: string, noteId: string): string {
   return `inkstone:reading-position:${userId}:${noteId}`
@@ -37,5 +41,48 @@ export function writeReadingPosition(key: string, position: ReadingPosition): vo
   try {
     localStorage.setItem(key, JSON.stringify(position))
   } catch {
+  }
+}
+
+export function writeDiscardedEditorSelection(selection: EditorSelectionSnapshot | null): void {
+  try {
+    if (selection) {
+      sessionStorage.setItem(DISCARDED_EDITOR_SELECTION_KEY, JSON.stringify(selection))
+      discardedEditorSelection = null
+    } else if (!discardedEditorSelection) {
+      sessionStorage.removeItem(DISCARDED_EDITOR_SELECTION_KEY)
+    }
+  } catch {
+  }
+}
+
+export function takeDiscardedEditorSelection(key: string): EditorSelectionSnapshot | null {
+  if (discardedEditorSelection?.key !== key) return null
+  const selection = discardedEditorSelection
+  discardedEditorSelection = null
+  try {
+    sessionStorage.removeItem(DISCARDED_EDITOR_SELECTION_KEY)
+  } catch {
+  }
+  return selection
+}
+
+function loadDiscardedEditorSelection(): EditorSelectionSnapshot | null {
+  try {
+    const serialized = sessionStorage.getItem(DISCARDED_EDITOR_SELECTION_KEY)
+    if (serialized === null) return null
+    if (!('wasDiscarded' in document) || document.wasDiscarded !== true) {
+      sessionStorage.removeItem(DISCARDED_EDITOR_SELECTION_KEY)
+      return null
+    }
+    const value: unknown = JSON.parse(serialized)
+    if (!value || typeof value !== 'object') return null
+    const { key, anchor, head } = value as Record<string, unknown>
+    return typeof key === 'string' &&
+      typeof anchor === 'number' && Number.isSafeInteger(anchor) && anchor >= 0 &&
+      typeof head === 'number' && Number.isSafeInteger(head) && head >= 0
+      ? { key, anchor, head } : null
+  } catch {
+    return null
   }
 }

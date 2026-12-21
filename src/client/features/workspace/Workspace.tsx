@@ -32,7 +32,7 @@ import { useSession } from '../../store/session';
 import { createContextualNote, useActiveNote, useNotes } from '../../store/notes';
 import { folderPathLabel, openFolderView } from '../../lib/folders';
 import { useSyncScroll } from './sync-scroll';
-import { captureReadingPosition, readReadingPosition, readingPositionKey, restoreReadingPosition, writeReadingPosition } from './reading-position';
+import { captureReadingPosition, readReadingPosition, readingPositionKey, restoreReadingPosition, takeDiscardedEditorSelection, writeDiscardedEditorSelection, writeReadingPosition } from './reading-position';
 import { t, useLocale, type MessageKey } from "../../lib/i18n";
 import { preferredScrollBehavior } from '../../lib/motion';
 const SPLIT_HANDLE_WIDTH = 1;
@@ -77,6 +77,7 @@ export function Workspace({ onMobileBack, pane = 'active', grouped = false, }: {
     const splitRatio = useUi((s) => s.splitRatio);
     const setLayout = useUi((s) => s.setLayout);
     const activeWorkspacePane = useUi((s) => s.activeWorkspacePane);
+    const paneActive = !grouped || pane === 'active' || activeWorkspacePane === pane;
     const workspacePaneLayouts = useUi((s) => s.workspacePaneLayouts);
     const setWorkspacePaneLayout = useUi((s) => s.setWorkspacePaneLayout);
     const activateWorkspacePane = useUi((s) => s.activateWorkspacePane);
@@ -101,6 +102,7 @@ export function Workspace({ onMobileBack, pane = 'active', grouped = false, }: {
     const pendingReadingRef = useRef<{ key: string; position: ReturnType<typeof captureReadingPosition> } | null>(null);
     const readingTimerRef = useRef<number | undefined>(undefined);
     const editorScrollCleanupRef = useRef<(() => void) | null>(null);
+    const restoredSelectionRef = useRef<ReturnType<typeof takeDiscardedEditorSelection>>(null);
     const flushReadingPosition = useCallback(() => {
         window.clearTimeout(readingTimerRef.current);
         const pending = pendingReadingRef.current;
@@ -131,8 +133,24 @@ export function Workspace({ onMobileBack, pane = 'active', grouped = false, }: {
         editorScrollCleanupRef.current = null;
         setEditor(next && noteId ? { view: next, noteId } : null);
         if (!next) return;
+        const selection = paneActive && readingKey
+            ? restoredSelectionRef.current?.key === readingKey
+                ? restoredSelectionRef.current
+                : takeDiscardedEditorSelection(readingKey)
+            : null;
+        if (selection) {
+            restoredSelectionRef.current = selection;
+            queueMicrotask(() => {
+                if (restoredSelectionRef.current === selection) restoredSelectionRef.current = null;
+            });
+            const length = next.state.doc.length;
+            next.dispatch({
+                selection: { anchor: Math.min(selection.anchor, length), head: Math.min(selection.head, length) },
+                scrollIntoView: true,
+            });
+        }
         const scroller = next.scrollDOM;
-        const position = readingKey
+        const position = !selection && readingKey
             ? pendingReadingRef.current?.key === readingKey
                 ? pendingReadingRef.current.position
                 : readReadingPosition(readingKey)
@@ -148,14 +166,13 @@ export function Workspace({ onMobileBack, pane = 'active', grouped = false, }: {
             window.cancelAnimationFrame(frame);
             scroller.removeEventListener('scroll', onScroll);
         };
-    }, [noteId, readingKey, saveReadingPosition]);
+    }, [noteId, paneActive, readingKey, saveReadingPosition]);
     const [headings, setHeadings] = useState<Heading[]>([]);
     const [moreMenuOpen, setMoreMenuOpen] = useState(false);
     const [exportMenuOpen, setExportMenuOpen] = useState(false);
     const [mobileOutlineOpen, setMobileOutlineOpen] = useState(false);
     const [containerWidth, setContainerWidth] = useState(0);
     const isMobile = breakpoint === 'mobile';
-    const paneActive = !grouped || pane === 'active' || activeWorkspacePane === pane;
     const mobilePane = useUi((s) => s.mobilePane);
     const standaloneOpen = standalone && paneActive && Boolean(noteId) && !note?.deletedAt && dismissedDrawingId !== noteId;
     const layout = standalone ? 'preview' : isMobile ? (mobilePane === 'preview' ? 'preview' : 'live') : grouped && pane !== 'active'
@@ -183,6 +200,20 @@ export function Workspace({ onMobileBack, pane = 'active', grouped = false, }: {
             : `calc((100% + ${PREVIEW_BORDER_WIDTH + defaultOutlineWidth - SPLIT_HANDLE_WIDTH}px) / 2)`
         : `${(1 - splitRatio) * 100}%`;
     const updatedTime = useRelativeTime(note?.updatedAt ?? 0, Boolean(note));
+    useEffect(() => {
+        if (!paneActive) return;
+        const onVisibilityChange = () => {
+            if (!document.hidden) return;
+            if (readingKey && view && document.activeElement === view.contentDOM) {
+                const { anchor, head } = view.state.selection.main;
+                writeDiscardedEditorSelection({ key: readingKey, anchor, head });
+            } else {
+                writeDiscardedEditorSelection(null);
+            }
+        };
+        document.addEventListener('visibilitychange', onVisibilityChange);
+        return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+    }, [paneActive, readingKey, view]);
     useLayoutEffect(() => {
         setHeadings([]);
         setMobileOutlineOpen(false);

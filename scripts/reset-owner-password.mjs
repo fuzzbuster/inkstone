@@ -7,6 +7,7 @@ import { Writable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { hashPassword, normalizeUsername, USERNAME_PATTERN, validateNewPassword } from '../src/worker/lib/password.ts'
+import { PASSWORD_CHANGE_TRIGGER } from '../src/worker/lib/password-change.ts'
 
 const wrangler = fileURLToPath(new URL('../node_modules/wrangler/bin/wrangler.js', import.meta.url))
 
@@ -79,14 +80,12 @@ async function main() {
 
   console.log(`Resetting the password for "${username}" in the ${values.remote ? 'remote' : 'local'} D1 database.`)
   const hash = await hashPassword(await readPassword())
-  const resetOwner = `SELECT id FROM users WHERE ${owner} AND password_hash = '${hash}'`
   const directory = mkdtempSync(join(tmpdir(), 'inkstone-owner-reset-'))
   try {
     const file = join(directory, 'reset.sql')
     writeFileSync(file, `
+      ${PASSWORD_CHANGE_TRIGGER};
       UPDATE users SET password_hash = '${hash}' WHERE ${owner};
-      DELETE FROM sessions WHERE user_id IN (${resetOwner});
-      DELETE FROM totp_login_challenges WHERE user_id IN (${resetOwner});
     `, { mode: 0o600 })
     execute(args, ['--file', file, '--yes'])
   } finally {
@@ -95,7 +94,7 @@ async function main() {
 
   const [after] = execute(args, ['--command', `SELECT password_hash FROM users WHERE ${owner}`])
   if (after?.results?.[0]?.password_hash !== hash) throw new Error('The owner password update could not be verified.')
-  console.log('Owner password reset and existing web sessions revoked.')
+  console.log('Owner password reset. Existing web sessions and MCP credentials were revoked.')
 }
 
 try {

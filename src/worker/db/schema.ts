@@ -1,6 +1,7 @@
 /** Defines the idempotent final D1 schema initialized by every Worker isolate. */
 import type { DatabaseState, Env } from '../env'
 import { getMeta, setMeta } from './metadata'
+import { PASSWORD_CHANGE_TRIGGER } from '../lib/password-change'
 
 const BACKUP_ARCHIVES_TABLE = `CREATE TABLE IF NOT EXISTS backup_archives (
   user_id TEXT NOT NULL,
@@ -543,6 +544,10 @@ const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
     version: 14,
     skipIfColumnExists: { table: 'notes', column: 'content_key' },
     statements: [`ALTER TABLE notes ADD COLUMN content_key TEXT`],
+  },
+  {
+    version: 15,
+    statements: [PASSWORD_CHANGE_TRIGGER],
   },
 ]
 

@@ -17,6 +17,7 @@ import {
   listMcpApiKeys,
   revokeMcpApiKey,
 } from '../mcp/api-keys'
+import { getMcpCredentialIdentity } from '../mcp/credentials'
 import {
   getMcpPreferences,
   isMcpEnabled,
@@ -30,13 +31,15 @@ mcpSettingsRoutes.use('*', requireAuth)
 
 mcpSettingsRoutes.get('/', async (c) => {
   const user = c.get('user')
-  const [preferences, apiKeys, aiSearch] = await Promise.all([
+  const [preferences, apiKeys, aiSearch, identity] = await Promise.all([
     getMcpPreferences(c.env.DB, user.id),
     listMcpApiKeys(c.env.DB, user.id),
     getAiSearchStatus(c.env.DB, c.env, user.id),
+    getMcpCredentialIdentity(c.env.DB, user.id, c.get('sessionId')),
   ])
+  if (!identity) throw ApiError.unauthenticated()
   const grants = c.env.OAUTH_PROVIDER
-    ? await collectGrants(c.env.OAUTH_PROVIDER, user.id)
+    ? await collectGrants(c.env.OAUTH_PROVIDER, user.id, identity.credential_version)
     : []
   const origin = configuredOrigin(c.req.raw, c.env.PUBLIC_URL)
   return c.json({
@@ -91,7 +94,7 @@ mcpSettingsRoutes.post('/keys', async (c) => {
   const body = await readJson<{ name?: unknown }>(c, JSON_BODY_LIMITS.small)
   const name = typeof body.name === 'string' ? body.name.trim() : ''
   if (!name || name.length > 80) throw ApiError.badRequest('name must be 1-80 characters')
-  const created = await createMcpApiKey(c.env.DB, user.id, name)
+  const created = await createMcpApiKey(c.env.DB, user.id, c.get('sessionId'), name)
   return c.json({ key: created.record, token: created.token }, 201)
 })
 
@@ -160,12 +163,13 @@ mcpSettingsRoutes.post('/grants/revoke-all', async (c) => {
 async function collectGrants(
   oauth: NonNullable<AppBindings['Bindings']['OAUTH_PROVIDER']>,
   userId: string,
+  credentialVersion: string | null,
 ): Promise<Array<Record<string, unknown>>> {
   const output: Array<Record<string, unknown>> = []
   let cursor: string | undefined
   do {
     const page = await oauth.listUserGrants(userId, { limit: 100, cursor })
-    output.push(...page.items.map((grant) => ({
+    output.push(...page.items.filter((grant) => (grant.metadata?.credentialVersion ?? null) === credentialVersion).map((grant) => ({
       id: grant.id,
       clientId: grant.clientId,
       clientName: typeof grant.metadata?.clientName === 'string' ? grant.metadata.clientName : 'MCP client',

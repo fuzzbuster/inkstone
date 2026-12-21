@@ -10,6 +10,7 @@ import { LIMITS } from '@shared/constants'
 import { APP_LOCALES, isAppLocale, resolveAppLocale } from '@shared/locale'
 import type { AppLocale } from '@shared/types'
 import type { AppBindings } from '../env'
+import { getMcpCredentialIdentity } from '../mcp/credentials'
 import { ApiError } from '../lib/errors'
 import { timingSafeEqual } from '../lib/encoding'
 import { FORM_BODY_LIMITS, readUrlEncodedFormWithinLimit } from '../lib/request'
@@ -99,6 +100,9 @@ mcpAuthorizeRoutes.post('/authorize', async (c) => {
   )
   const preferences = await getMcpPreferences(c.env.DB, user.id)
   const scopes = grantedMcpScopes(selected.length ? selected : parsed.scope, preferences)
+  const identity = await getMcpCredentialIdentity(c.env.DB, user.id, c.get('sessionId'))
+  if (!identity) return html(c, errorPage(copy.sessionExpired, locale, c.req.url), 401)
+  const credentialVersion = identity.credential_version
   const { redirectTo } = await c.env.OAUTH_PROVIDER!.completeAuthorization({
     request: parsed,
     userId: user.id,
@@ -106,11 +110,13 @@ mcpAuthorizeRoutes.post('/authorize', async (c) => {
     metadata: {
       clientName: client.clientName || 'MCP client',
       clientUri: client.clientUri || null,
+      credentialVersion,
     },
     props: {
       userId: user.id,
       role: user.role,
       scopes,
+      credentialVersion,
     },
   })
   return Response.redirect(

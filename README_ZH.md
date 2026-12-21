@@ -122,7 +122,7 @@ entrypoint = "InkstoneMaintenance"
 
 ## 恢复管理员密码
 
-如果 owner 忘记密码，请在已安装依赖的项目目录中，使用部署实例的 Wrangler 配置运行恢复命令。命令会提示输入新密码，并撤销该账号的现有网页会话。
+如果 owner 忘记密码，请在已安装依赖的项目目录中，使用部署实例的 Wrangler 配置运行恢复命令。命令会提示输入新密码，并吊销该账号的网页会话和 MCP 凭据。在设置中修改密码也会吊销 MCP 凭据，已连接的客户端需要重新授权或换用新的 API 密钥。
 
 ```bash
 npm run reset-owner-password -- OWNER_USERNAME --remote --config wrangler.toml

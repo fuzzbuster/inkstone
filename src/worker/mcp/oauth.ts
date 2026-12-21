@@ -1,4 +1,4 @@
-import { OAuthProvider } from '@cloudflare/workers-oauth-provider'
+import { OAuthError, OAuthProvider } from '@cloudflare/workers-oauth-provider'
 import { WorkerEntrypoint } from 'cloudflare:workers'
 import { createMcpHandler } from 'agents/mcp/server'
 import { createApp } from '../app'
@@ -6,6 +6,7 @@ import { initializeDatabase } from '../db/schema'
 import type { Env } from '../env'
 import { consumeAttemptBudget, ThrottleError } from '../lib/throttle'
 import { verifyMcpApiKey } from './api-keys'
+import { getMcpCredentialIdentity } from './credentials'
 import { createInkstoneMcpServer, type McpAuthProps } from './server'
 import { isMcpEnabled, MCP_SUPPORTED_SCOPES } from './settings'
 
@@ -19,10 +20,10 @@ export class InkstoneMcpApi extends WorkerEntrypoint<Env, McpAuthProps> {
     }
     const auth = this.ctx.props
     if (!isAuthProps(auth)) return Response.json({ error: 'Invalid OAuth grant' }, { status: 401 })
-    const user = await this.env.DB.prepare(`SELECT role FROM users WHERE id = ?1`)
-      .bind(auth.userId)
-      .first<{ role: string }>()
-    if (!user) return Response.json({ error: 'Inkstone account no longer exists' }, { status: 401 })
+    const user = await getMcpCredentialIdentity(this.env.DB, auth.userId)
+    if (!user || (auth.credentialVersion ?? null) !== user.credential_version) {
+      return Response.json({ error: 'invalid_token' }, { status: 401 })
+    }
 
     const requestUrl = new URL(request.url)
     const origin = canonicalOrigin(request, this.env.PUBLIC_URL)
@@ -95,6 +96,13 @@ function providerForOrigin(origin: string, env: Env): OAuthProvider<Env> {
     accessTokenTTL: 60 * 60,
     refreshTokenTTL: 30 * 24 * 60 * 60,
     clientRegistrationTTL: 90 * 24 * 60 * 60,
+    tokenExchangeCallback: async ({ userId, props }) => {
+      const user = await getMcpCredentialIdentity(env.DB, userId)
+      if (!isAuthProps(props) || props.userId !== userId ||
+          !user || (props.credentialVersion ?? null) !== user.credential_version) {
+        throw new OAuthError('invalid_grant', { description: 'Inkstone credentials changed. Authorize again.' })
+      }
+    },
     // Static API keys let small or generic MCP clients authenticate with a
     // plain `Authorization: Bearer ink_...` header instead of running the
     // full OAuth 2.1 dance. Keys are hashed and revocable.
@@ -105,7 +113,7 @@ function providerForOrigin(origin: string, env: Env): OAuthProvider<Env> {
       const auth = await verifyMcpApiKey(env.DB, token)
       if (!auth) return null
       return {
-        props: { userId: auth.userId, role: auth.role, scopes: auth.scopes },
+        props: auth,
         audience: mcpResource,
       }
     },
@@ -163,6 +171,7 @@ function isAuthProps(value: unknown): value is McpAuthProps {
   const props = value as Partial<McpAuthProps>
   return typeof props.userId === 'string' &&
     (props.role === 'owner' || props.role === 'member') &&
+    (props.credentialVersion == null || typeof props.credentialVersion === 'string') &&
     Array.isArray(props.scopes) &&
     props.scopes.every((scope) => typeof scope === 'string')
 }

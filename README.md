@@ -131,7 +131,7 @@ entrypoint = "InkstoneMaintenance"
 
 ## Owner password recovery
 
-If the owner forgets their password, run the recovery command from a checkout with the instance's Wrangler configuration and installed dependencies. The command prompts for the replacement password and revokes the account's current web sessions.
+If the owner forgets their password, run the recovery command from a checkout with the instance's Wrangler configuration and installed dependencies. The command prompts for the replacement password and revokes the account's web sessions and MCP credentials. Changing the password in settings also revokes MCP credentials, so connected clients must authorize again or use a new API key.
 
 ```bash
 npm run reset-owner-password -- OWNER_USERNAME --remote --config wrangler.toml

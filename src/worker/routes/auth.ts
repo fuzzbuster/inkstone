@@ -32,7 +32,7 @@ import {
 import { requireCurrentPassword } from '../lib/reauth'
 import { JSON_BODY_LIMITS, readJson, requestClientIp } from '../lib/request'
 import { commitChange } from '../lib/notify'
-import { createSession, destroyOtherSessions, destroySession } from '../lib/session-store'
+import { createSession, destroySession } from '../lib/session-store'
 import { createTotpLoginChallenge, hasEnabledTotp } from '../lib/totp-service'
 import {
   assertNotLocked,
@@ -344,21 +344,14 @@ authRoutes.post('/password', async (c) => {
   const db = c.env.DB
   const expectedHash = await requireCurrentPassword(db, user.id, body.currentPassword)
   const newHash = await hashPassword(body.newPassword!)
-  const [update] = await db.batch([
-    db.prepare(`UPDATE users SET password_hash = ?1 WHERE id = ?2 AND password_hash = ?3`)
-      .bind(newHash, user.id, expectedHash),
-    db.prepare(
-      `DELETE FROM totp_login_challenges
-        WHERE user_id = ?1
-          AND EXISTS (SELECT 1 FROM users WHERE id = ?1 AND password_hash = ?2)`,
-    ).bind(user.id, newHash),
-  ])
+  const update = await db.prepare(`UPDATE users SET password_hash = ?1 WHERE id = ?2 AND password_hash = ?3`)
+    .bind(newHash, user.id, expectedHash)
+    .run()
 
   if (!update.meta.changes) {
     throw new ApiError(409, 'conflict', 'Account credentials changed elsewhere. Refresh and try again')
   }
 
-  await destroyOtherSessions(db, user.id, c.get('sessionId'))
   const token = await rotateSession(c, user.id, newHash)
   writeSessionCookie(c, token)
   return c.json({ ok: true })

@@ -4,8 +4,10 @@ import { Hono } from 'hono'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { authRoutes } from '../src/worker/routes/auth'
 import type { Env } from '../src/worker/env'
+import { MCP_CREDENTIAL_VERSION_PREFIX, PASSWORD_CHANGE_TRIGGER } from '../src/worker/lib/password-change'
 import { createSession, hashToken } from '../src/worker/lib/session-store'
 import { completeTotpLogin, createTotpLoginChallenge } from '../src/worker/lib/totp-service'
+import { getMcpCredentialIdentity } from '../src/worker/mcp/credentials'
 
 vi.mock('../src/worker/lib/reauth', () => ({
   requireCurrentPassword: vi.fn(async () => 'old-hash'),
@@ -29,8 +31,10 @@ beforeEach(async () => {
   vi.stubGlobal('crypto', webcrypto)
   sqlite = new DatabaseSync(':memory:')
   sqlite.exec(`
-    CREATE TABLE users (id TEXT PRIMARY KEY, password_hash TEXT NOT NULL);
+    CREATE TABLE app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE users (id TEXT PRIMARY KEY, password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'member');
     CREATE TABLE sessions (id TEXT PRIMARY KEY, user_id TEXT, expires_at INTEGER, created_at INTEGER);
+    CREATE TABLE mcp_api_keys (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, revoked_at INTEGER);
     CREATE TABLE totp_login_challenges (
       id TEXT PRIMARY KEY, user_id TEXT, expires_at INTEGER, created_at INTEGER, claimed_by TEXT
     );
@@ -38,8 +42,10 @@ beforeEach(async () => {
       user_id TEXT PRIMARY KEY, enabled_at INTEGER, secret_ciphertext TEXT,
       recovery_generation TEXT, last_used_step INTEGER
     );
-    INSERT INTO users VALUES ('user', 'old-hash');
+    INSERT INTO users (id, password_hash) VALUES ('user', 'old-hash'), ('other', 'other-hash');
+    INSERT INTO mcp_api_keys VALUES ('first', 'user', NULL), ('second', 'other', NULL);
     INSERT INTO totp_credentials VALUES ('user', 1, 'encrypted', 'generation', NULL);
+    ${PASSWORD_CHANGE_TRIGGER};
   `)
   sqlite.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?)')
     .run(await hashToken(sessionToken), 'user', Date.now() + 60_000, Date.now())
@@ -122,4 +128,21 @@ it('rejects a session when the verified password hash has changed', async () => 
 
   const token = await createSession(db, 'user', 'new-hash')
   expect(sqlite.prepare('SELECT user_id FROM sessions WHERE id = ?').get(await hashToken(token))?.user_id).toBe('user')
+})
+
+it('revokes MCP credentials for only the account whose password changes', async () => {
+  const sessionId = await hashToken(sessionToken)
+  await expect(getMcpCredentialIdentity(db, 'user', sessionId)).resolves.toMatchObject({ credential_version: null })
+  expect((await changePassword()).status).toBe(200)
+  const credentials = sqlite.prepare('SELECT id, revoked_at FROM mcp_api_keys ORDER BY id').all()
+  expect(credentials).toEqual([
+    { id: 'first', revoked_at: expect.any(Number) },
+    { id: 'second', revoked_at: null },
+  ])
+  await expect(getMcpCredentialIdentity(db, 'user', sessionId)).resolves.toBeNull()
+  await expect(getMcpCredentialIdentity(db, 'user')).resolves.toMatchObject({
+    credential_version: expect.stringMatching(/^[0-9a-f]{32}$/),
+  })
+  await expect(getMcpCredentialIdentity(db, 'other')).resolves.toMatchObject({ credential_version: null })
+  expect(sqlite.prepare('SELECT key FROM app_meta').all()).toEqual([{ key: `${MCP_CREDENTIAL_VERSION_PREFIX}user` }])
 })

@@ -64,6 +64,57 @@ function makeClient() {
   }
 }
 
+const MCP_REDIRECT_URI = 'http://127.0.0.1:1/callback'
+
+async function authorizeMcp(clientId, cookie) {
+  const verifier = `${crypto.randomUUID()}${crypto.randomUUID()}`
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))
+  const query = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: MCP_REDIRECT_URI,
+    response_type: 'code',
+    scope: 'notes:read',
+    code_challenge: Buffer.from(digest).toString('base64url'),
+    code_challenge_method: 'S256',
+  })
+  const url = `${BASE}/authorize?${query}`
+  const consent = await fetch(url, { headers: { Cookie: cookie } })
+  const csrfCookie = getSetCookie(consent).find((value) => value.startsWith('inkstone_mcp_csrf='))?.split(';')[0]
+  await consent.body?.cancel()
+  if (!consent.ok || !csrfCookie) throw new Error(`MCP consent page failed with HTTP ${consent.status}`)
+  const decision = await fetch(url, {
+    method: 'POST',
+    headers: { Cookie: `${cookie}; ${csrfCookie}`, Origin: BASE },
+    body: new URLSearchParams({ csrf: csrfCookie.split('=')[1], decision: 'approve', scope: 'notes:read' }),
+    redirect: 'manual',
+  })
+  const location = decision.headers.get('Location')
+  const code = location && new URL(location).searchParams.get('code')
+  if (!code) throw new Error(`MCP authorization failed with HTTP ${decision.status}`)
+  return { client_id: clientId, redirect_uri: MCP_REDIRECT_URI, code_verifier: verifier, code }
+}
+
+async function mcpToken(body) {
+  const response = await fetch(`${BASE}/oauth/token`, { method: 'POST', body: new URLSearchParams(body) })
+  return { status: response.status, data: await response.json().catch(() => null) }
+}
+
+async function mcpInitialize(token) {
+  const response = await fetch(`${BASE}/mcp`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/json, text/event-stream',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {
+      protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'Inkstone e2e', version: '1.0.0' },
+    } }),
+  })
+  await response.body?.cancel()
+  return response.status
+}
+
 async function importJson(client, bundle, filename = 'inkstone-export.json') {
   const form = new FormData()
   form.set('file', new Blob([JSON.stringify(bundle)], { type: 'application/json' }), filename)
@@ -1582,6 +1633,22 @@ console.log('[change password kicks other devices]')
   const loginB = await deviceB.req('POST', '/api/auth/login', { username: 'owner-1', password: 'supersecret99' })
   check('second device login', loginB.status === 200 && deviceB.jar.cookie !== owner.jar.cookie)
 
+  const key = await deviceB.req('POST', '/api/mcp/keys', { name: 'Before password change' })
+  check('existing MCP API key authenticates', key.status === 201 && (await mcpInitialize(key.data.token)) === 200)
+  const clientRegistration = await deviceB.req('POST', '/oauth/register', {
+    client_name: 'Inkstone e2e',
+    redirect_uris: [MCP_REDIRECT_URI],
+    token_endpoint_auth_method: 'none',
+    grant_types: ['authorization_code', 'refresh_token'],
+    response_types: ['code'],
+  })
+  const clientId = clientRegistration.data?.client_id
+  if (!clientId) throw new Error(`MCP client registration failed with HTTP ${clientRegistration.status}`)
+  const authorization = await authorizeMcp(clientId, deviceB.jar.cookie)
+  const grant = await mcpToken({ ...authorization, grant_type: 'authorization_code' })
+  check('existing OAuth access token authenticates', grant.status === 200 && (await mcpInitialize(grant.data.access_token)) === 200)
+  const pendingAuthorization = await authorizeMcp(clientId, deviceB.jar.cookie)
+
   const wrongCurrent = await deviceB.req('POST', '/api/auth/password', {
     currentPassword: 'nope-nope',
     newPassword: 'supersecret100',
@@ -1605,6 +1672,19 @@ console.log('[change password kicks other devices]')
   check('device A revoked after change', sessionA.data?.user === null)
   const sessionB = await deviceB.req('GET', '/api/auth/session')
   check('device B survives', Boolean(sessionB.data?.user))
+
+  check('password change revokes the MCP API key', key.data?.token && (await mcpInitialize(key.data.token)) === 401)
+  check('password change revokes OAuth access tokens', grant.data?.access_token && (await mcpInitialize(grant.data.access_token)) === 401)
+  const oldRefresh = await mcpToken({ grant_type: 'refresh_token', client_id: clientId, refresh_token: grant.data?.refresh_token })
+  check('password change revokes OAuth refresh tokens', Boolean(grant.data?.refresh_token) && oldRefresh.data?.error === 'invalid_grant')
+  const oldCode = await mcpToken({ ...pendingAuthorization, grant_type: 'authorization_code' })
+  check('password change revokes unexchanged OAuth authorization codes', oldCode.data?.error === 'invalid_grant')
+  const currentMcp = await deviceB.req('GET', '/api/mcp')
+  check('MCP settings hide revoked credentials', currentMcp.status === 200 && currentMcp.data?.apiKeys?.length === 0 && currentMcp.data?.grants?.length === 0)
+  const freshKey = await deviceB.req('POST', '/api/mcp/keys', { name: 'After password change' })
+  check('a new MCP key authenticates after a password change', freshKey.status === 201 && (await mcpInitialize(freshKey.data.token)) === 200)
+  const freshGrant = await mcpToken({ ...await authorizeMcp(clientId, deviceB.jar.cookie), grant_type: 'authorization_code' })
+  check('a new OAuth grant authenticates after a password change', freshGrant.status === 200 && (await mcpInitialize(freshGrant.data.access_token)) === 200)
 
   const oldPw = await owner.req('POST', '/api/auth/login', { username: 'owner-1', password: 'supersecret99' })
   check('old password rejected', oldPw.status === 401)

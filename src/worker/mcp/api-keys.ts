@@ -10,6 +10,8 @@
 import { sha256Hex, toBase64Url } from '../lib/encoding'
 import { ApiError } from '../lib/errors'
 import { newId } from '../lib/id'
+import { MCP_CREDENTIAL_VERSION_PREFIX } from '../lib/password-change'
+import { getMcpCredentialIdentity } from './credentials'
 import { getMcpPreferences, grantedMcpScopes, MCP_SUPPORTED_SCOPES } from './settings'
 
 const KEY_PREFIX = 'ink_'
@@ -29,6 +31,7 @@ export interface McpApiKeyAuth {
   userId: string
   role: 'owner' | 'member'
   scopes: string[]
+  credentialVersion: string | null
 }
 
 interface ApiKeyRow {
@@ -36,6 +39,7 @@ interface ApiKeyRow {
   role: string
   scopes: string
   last_used_at: number | null
+  credential_version: string | null
 }
 
 const LAST_USED_WRITE_INTERVAL_MS = 10 * 60 * 1000
@@ -55,6 +59,7 @@ export function parseApiKey(token: string): string | null {
 export async function createMcpApiKey(
   db: D1Database,
   userId: string,
+  sessionId: string,
   name: string,
 ): Promise<{ record: McpApiKeyRecord; token: string }> {
   const token = generateApiKey()
@@ -67,9 +72,11 @@ export async function createMcpApiKey(
     `INSERT INTO mcp_api_keys (id, user_id, name, key_hash, scopes, created_at)
      SELECT ?1, ?2, ?3, ?4, ?5, ?6
       WHERE (SELECT COUNT(*) FROM mcp_api_keys
-              WHERE user_id = ?2 AND revoked_at IS NULL) < ?7`,
-  ).bind(id, userId, name, keyHash, scopes.join(' '), now, ACTIVE_KEYS_MAX).run()
+              WHERE user_id = ?2 AND revoked_at IS NULL) < ?7
+        AND EXISTS (SELECT 1 FROM sessions WHERE id = ?8 AND user_id = ?2 AND expires_at > ?6)`,
+  ).bind(id, userId, name, keyHash, scopes.join(' '), now, ACTIVE_KEYS_MAX, sessionId).run()
   if (!inserted.meta.changes) {
+    if (!await getMcpCredentialIdentity(db, userId, sessionId)) throw ApiError.unauthenticated()
     throw ApiError.conflict(
       `An account can have at most ${ACTIVE_KEYS_MAX} active MCP API keys`,
     )
@@ -142,10 +149,11 @@ export async function verifyMcpApiKey(
   if (!parsed) return null
   const keyHash = await sha256Hex(parsed)
   const row = await db.prepare(
-    `SELECT k.user_id, k.scopes, k.last_used_at, u.role
+    `SELECT k.user_id, k.scopes, k.last_used_at, u.role, m.value AS credential_version
        FROM mcp_api_keys k JOIN users u ON u.id = k.user_id
+       LEFT JOIN app_meta m ON m.key = ?2 || u.id
       WHERE k.key_hash = ?1 AND k.revoked_at IS NULL`,
-  ).bind(keyHash).first<ApiKeyRow>()
+  ).bind(keyHash, MCP_CREDENTIAL_VERSION_PREFIX).first<ApiKeyRow>()
   if (!row || (row.role !== 'owner' && row.role !== 'member')) return null
   if (!row.last_used_at || now - row.last_used_at > LAST_USED_WRITE_INTERVAL_MS) {
     await db.prepare(`UPDATE mcp_api_keys SET last_used_at = ?1 WHERE key_hash = ?2
@@ -156,5 +164,6 @@ export async function verifyMcpApiKey(
     userId: row.user_id,
     role: row.role === 'owner' ? 'owner' : 'member',
     scopes: row.scopes.split(' ').filter(Boolean),
+    credentialVersion: row.credential_version,
   }
 }

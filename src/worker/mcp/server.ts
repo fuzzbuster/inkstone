@@ -54,6 +54,7 @@ export interface McpAuthProps {
   userId: string
   role: 'owner' | 'member'
   scopes: string[]
+  credentialVersion?: string | null
 }
 
 export interface InkstoneMcpServerOptions {

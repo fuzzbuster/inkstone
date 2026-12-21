@@ -44,15 +44,3 @@ export async function destroySession(db: D1Database, token: string): Promise<voi
   if (!isSessionToken(token)) return
   await db.prepare(`DELETE FROM sessions WHERE id = ?1`).bind(await hashToken(token)).run()
 }
-
-
-export async function destroyOtherSessions(
-  db: D1Database,
-  userId: string,
-  keepSessionId: string,
-): Promise<void> {
-  await db
-    .prepare(`DELETE FROM sessions WHERE user_id = ?1 AND id != ?2`)
-    .bind(userId, keepSessionId)
-    .run()
-}

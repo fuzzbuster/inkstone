@@ -1,5 +1,6 @@
 import { SESSION_TTL_MS } from '@shared/constants'
 import { utf8 } from './encoding'
+import { ApiError } from './errors'
 
 
 export function newSessionToken(): string {
@@ -20,13 +21,15 @@ export function isSessionToken(token: string): boolean {
   return /^[a-f0-9]{64}$/.test(token)
 }
 
-export async function createSession(db: D1Database, userId: string): Promise<string> {
+export async function createSession(db: D1Database, userId: string, passwordHash: string | null = null): Promise<string> {
   const token = newSessionToken()
   const now = Date.now()
-  await db
-    .prepare(`INSERT INTO sessions (id, user_id, expires_at, created_at) VALUES (?1, ?2, ?3, ?4)`)
-    .bind(await hashToken(token), userId, now + SESSION_TTL_MS, now)
+  const result = await db
+    .prepare(`INSERT INTO sessions (id, user_id, expires_at, created_at)
+      SELECT ?1, ?2, ?3, ?4 FROM users WHERE id = ?2 AND (?5 IS NULL OR password_hash = ?5)`)
+    .bind(await hashToken(token), userId, now + SESSION_TTL_MS, now, passwordHash)
     .run()
+  if (!result.meta.changes) throw ApiError.unauthenticated('Account credentials changed. Sign in again')
   return token
 }
 

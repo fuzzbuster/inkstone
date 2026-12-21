@@ -71,6 +71,16 @@ Inkstone 是运行在 Cloudflare Workers 上的浏览器笔记本。笔记始终
 - 可以配置多个目标，并选择手动执行或定时运行。
 - 登录密码、活动会话、分享口令和备份服务凭据不会进入导出文件。
 
+## 恢复管理员密码
+
+如果 owner 忘记密码，请在已安装依赖的项目目录中，使用部署实例的 Wrangler 配置运行恢复命令。命令会提示输入新密码，并撤销该账号的现有网页会话。
+
+```bash
+npm run reset-owner-password -- OWNER_USERNAME --remote --config wrangler.toml
+```
+
+根据部署实例的 D1 绑定选择 `wrangler.toml`、`wrangler.kv.toml` 或构建生成的部署配置。操作本地开发数据库时省略 `--remote`。密码哈希保存在 D1。启用了双重验证的账号登录时还需提交验证码或恢复码。
+
 ## 开发与验证
 
 | 命令 | 用途 |

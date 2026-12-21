@@ -80,6 +80,16 @@ Existing databases are upgraded automatically through versioned, idempotent migr
 - Multiple targets can be configured and run manually or on a schedule.
 - Login passwords, active sessions, share passwords, and backup-service credentials are not included in exports.
 
+## Owner password recovery
+
+If the owner forgets their password, run the recovery command from a checkout with the instance's Wrangler configuration and installed dependencies. The command prompts for the replacement password and revokes the account's current web sessions.
+
+```bash
+npm run reset-owner-password -- OWNER_USERNAME --remote --config wrangler.toml
+```
+
+Use `wrangler.kv.toml` or the generated deployment configuration if it points to your database. Omit `--remote` for the local development database. Inkstone stores password hashes in D1. For an account using two-factor authentication, sign in with the replacement password and an authenticator code or recovery code.
+
 ## Development and verification
 
 | Command | Purpose |

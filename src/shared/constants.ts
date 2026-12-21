@@ -1,5 +1,6 @@
 import type { AccentName, UserSettings, ViewKind } from './types'
 import { APP_LOCALES } from './locale'
+import { PASSWORD_MAX_LENGTH } from './password-policy'
 import { version as packageVersion } from '../../package.json'
 
 export const APP_VERSION = packageVersion
@@ -15,7 +16,7 @@ export const SESSION_RENEW_BEFORE_MS = SESSION_TTL_MS / 2
 
 
 export const LIMITS = {
-  passwordMaxLength: 128,
+  passwordMaxLength: PASSWORD_MAX_LENGTH,
   titleMaxLength: 512,
   contentMaxBytes: 1_900_000,
   folderNameMaxLength: 120,

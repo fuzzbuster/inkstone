@@ -4,7 +4,7 @@ import { Hono } from 'hono'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { authRoutes } from '../src/worker/routes/auth'
 import type { Env } from '../src/worker/env'
-import { hashToken } from '../src/worker/lib/session-store'
+import { createSession, hashToken } from '../src/worker/lib/session-store'
 import { completeTotpLogin, createTotpLoginChallenge } from '../src/worker/lib/totp-service'
 
 vi.mock('../src/worker/lib/reauth', () => ({
@@ -113,4 +113,13 @@ it('rejects challenge issuance with a password hash verified before a password c
   expect(sqlite.prepare('SELECT COUNT(*) AS n FROM totp_login_challenges').get()?.n).toBe(0)
   await expect(createTotpLoginChallenge(db, 'user', 'new-hash'))
     .resolves.toMatchObject({ twoFactorRequired: true })
+})
+
+it('rejects a session when the verified password hash has changed', async () => {
+  expect((await changePassword()).status).toBe(200)
+  await expect(createSession(db, 'user', 'old-hash')).rejects.toMatchObject({ code: 'unauthenticated' })
+  expect(sqlite.prepare('SELECT COUNT(*) AS n FROM sessions WHERE user_id = ?').get('user')?.n).toBe(1)
+
+  const token = await createSession(db, 'user', 'new-hash')
+  expect(sqlite.prepare('SELECT user_id FROM sessions WHERE id = ?').get(await hashToken(token))?.user_id).toBe('user')
 })

@@ -23,7 +23,12 @@ function execute(args, input) {
     }
     return statements
   } catch (error) {
-    throw new Error('Wrangler could not execute against the configured D1 binding DB. Check the config, environment, and Cloudflare login.', { cause: error })
+    const details = typeof error.stderr === 'string'
+      ? error.stderr.replace(/scrypt\$[A-Za-z0-9_$-]+/g, '[password hash]').trim().slice(0, 2000)
+      : ''
+    throw new Error(details
+      ? `Wrangler could not execute against D1 binding DB.\n${details}`
+      : 'Wrangler could not execute against D1 binding DB. Check the config, environment, and Cloudflare login.')
   }
 }
 

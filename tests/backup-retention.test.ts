@@ -137,6 +137,42 @@ describe('successful backup retention', () => {
     expect(rows()).toEqual([prior, latest].map(path))
     expect(remove).not.toHaveBeenCalled()
   })
+  it('matches a set model for latest copies and every combination of calendar protections', async () => {
+    const now = '2026-02-09T12:00:00.000Z'
+    const prior = [
+      '2025-12-29T00:00:00.000Z', '2025-12-30T00:00:00.000Z',
+      '2026-01-15T00:00:00.000Z', '2026-01-31T00:00:00.000Z',
+      '2026-02-05T00:00:00.000Z', '2026-02-08T00:00:00.000Z',
+    ]
+    const boundaries = [
+      ['weekly', '2026-02-09T00:00:00.000Z'],
+      ['monthly', '2026-02-01T00:00:00.000Z'],
+      ['yearly', '2026-01-01T00:00:00.000Z'],
+    ] as const
+    const clear = sqlite.prepare('DELETE FROM backup_archives')
+    for (const present of [15, 21, 63]) {
+      const history = prior.filter((_, i) => present & (1 << i))
+      for (const count of [1, 2, 4]) {
+        for (let mask = 0; mask < 1 << boundaries.length; mask++) {
+          clear.run()
+          for (const date of history.toReversed()) {
+            await retainSuccessfulBackup(db, target, snapshot(date), policy(100), vi.fn())
+          }
+          const selected = boundaries.filter((_, i) => mask & (1 << i))
+          const all = [...history, now]
+          const keep = new Set(all.slice(-count))
+          for (const [, boundary] of selected) {
+            const protectedDate = all.findLast(date => date < boundary)
+            if (protectedDate) keep.add(protectedDate)
+          }
+          const remove = vi.fn(async (_path: string) => {})
+          await retainSuccessfulBackup(db, target, snapshot(now), policy(count, selected.map(([period]) => period)), remove)
+          expect(rows()).toEqual(all.filter(date => keep.has(date)).map(path))
+          expect(remove.mock.calls.map(([removed]) => removed)).toEqual(all.filter(date => !keep.has(date)).toReversed().map(path))
+        }
+      }
+    }
+  })
   it('isolates destinations after a target path changes', async () => {
     await seed()
     const changed = { ...target, config: '{"url":"https://dav.example.com/","prefix":"new"}' }

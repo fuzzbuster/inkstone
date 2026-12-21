@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { backupHistoryLimit, backupIntervalMs } from './backup-schedule'
-import { mergeSettings, mergeSettingsPatch } from './constants'
+import { LIMITS, mergeSettings, mergeSettingsPatch } from './constants'
 
 describe('backup policies', () => {
   it('preserves old defaults and accepts longer schedules and retention independently', () => {
@@ -33,6 +33,18 @@ describe('backup policies', () => {
     expect(backupHistoryLimit(23, '3.5')).toBe(23)
   })
 
+  it('applies the history limit for every supported retention count', () => {
+    for (let retention = 0; retention <= LIMITS.backupRetentionMax; retention++) {
+      const fallback = retention === 0 ? LIMITS.backupRunsVisible : retention
+      for (const requested of [undefined, '', ' ', 'no', '-1', '0', '3.5', 'Infinity']) {
+        expect(backupHistoryLimit(retention, requested)).toBe(fallback)
+      }
+      for (const limit of [1, 2, 999, 1000, 1001, Number.MAX_SAFE_INTEGER]) {
+        expect(backupHistoryLimit(retention, String(limit))).toBe(Math.min(limit, LIMITS.backupRetentionMax))
+      }
+    }
+  })
+
   it.each([
     ['weekly', '2026-01-31T12:34:56Z', '2026-02-07T12:34:56Z'],
     ['monthly', '2026-01-31T12:34:56Z', '2026-02-28T12:34:56Z'],
@@ -47,5 +59,29 @@ describe('backup policies', () => {
   it('disables automatic scheduling without disabling retention for manual backups', () => {
     expect(backupIntervalMs('off', Date.now())).toBe(0)
     expect(mergeSettings({ backup: { schedule: 'off', retentionCount: 7 } }).backup.retentionCount).toBe(7)
+  })
+
+  it('clamps calendar schedules across a complete Gregorian cycle', () => {
+    const daysInMonth = (year: number, month: number) => {
+      const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)
+      return [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month]!
+    }
+    let cases = 0
+    for (let year = 2000; year < 2400; year++) {
+      for (let month = 0; month < 12; month++) {
+        for (let day = 1; day <= daysInMonth(year, month); day++) {
+          const anchor = Date.UTC(year, month, day, 12, 34, 56, 789)
+          for (const [schedule, months] of [['monthly', 1], ['yearly', 12]] as const) {
+            const targetMonth = (month + months) % 12
+            const targetYear = year + Math.floor((month + months) / 12)
+            const expected = Date.UTC(targetYear, targetMonth, Math.min(day, daysInMonth(targetYear, targetMonth)), 12, 34, 56, 789)
+            const actual = anchor + backupIntervalMs(schedule, anchor)
+            if (actual !== expected) expect(actual, `${schedule} from ${year}-${month + 1}-${day}`).toBe(expected)
+            cases++
+          }
+        }
+      }
+    }
+    expect(cases).toBe(2 * 146_097)
   })
 })

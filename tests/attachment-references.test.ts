@@ -58,3 +58,25 @@ it('finds historical references beyond the first page and filters candidate IDs'
   sqlite.prepare('DELETE FROM note_versions WHERE user_id = ?').run('user')
   expect((await collectAttachmentReferences(db, 'user')).has(historicalId)).toBe(false)
 })
+
+it('counts each attachment at most once per owned note or version across page and projection boundaries', async () => {
+  const insertVersion = sqlite.prepare('INSERT INTO note_versions VALUES (?, ?, ?)')
+  const insertNote = sqlite.prepare('INSERT INTO notes VALUES (?, ?, ?, ?)')
+  const ids = [currentId, historicalId, otherUserId]
+  const totals = new Map([[currentId, 1], [historicalId, 1]])
+  for (let index = 0; index < 63; index++) {
+    const id = ids[index % ids.length]!
+    const owner = index % 4 === 0 ? 'other-user' : 'user'
+    const name = `generated-${String(index).padStart(2, '0')}`
+    const inline = `![one](/api/files/${id})\n![two](/api/files/${id})`
+    if (index % 3 === 0) insertVersion.run(name, owner, inline)
+    else if (index % 3 === 1) insertNote.run(name, owner, inline, null)
+    else insertNote.run(name, owner, JSON.stringify([id]), `remote-${name}`)
+    if (owner === 'user') totals.set(id, (totals.get(id) ?? 0) + 1)
+  }
+  for (let mask = 0; mask < 1 << ids.length; mask++) {
+    const selected = new Set(ids.filter((_, index) => mask & (1 << index)))
+    const expected = new Map([...totals].filter(([id]) => selected.has(id)))
+    expect(await collectAttachmentReferences(db, 'user', selected)).toEqual(expected)
+  }
+})

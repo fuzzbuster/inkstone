@@ -18,6 +18,19 @@ describe('bold text next to punctuation', () => {
     expect(renderMarkdown(source).html).toContain(punctuationExamples.map(([, expected]) => expected).join('\n'))
   })
 
+  it('keeps equivalent punctuation runs aligned in preview, live blocks, and code spans', () => {
+    for (const [open, close] of [['(', ')'], ['"', '"'], ['[', ']'], ['\u3010', '\u3011']]) {
+      for (const outer of ['a', '1', '\u4e2d']) {
+        const text = `${open}b${close}`
+        const source = `${outer}**${text}**${outer}`
+        const expected = `${outer}<strong>${text}</strong>${outer}`
+        expect(renderMarkdown(source).html, source).toContain(expected)
+        expect(renderMarkdownBlocks(source).blocks[0]?.html, source).toContain(expected)
+        expect(renderMarkdown(`\`${source}\``).html).toContain(`<code>${source}</code>`)
+      }
+    }
+  })
+
   it.each([
     ['a*"b"*', 'a*"b"*'],
     ['a***"b"***', 'a***"b"***'],

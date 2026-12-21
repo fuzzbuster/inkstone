@@ -115,9 +115,10 @@ The upload stores the image in Lsky Pro and adds its public HTTPS link to the no
 
 Inkstone uses one Cloudflare Cron Trigger at minutes 0, 15, and 45 of each UTC hour. If you deploy both apps in the same Cloudflare account, NodeWarden's existing five-minute trigger can also run Inkstone's scheduled work.
 
-1. In NodeWarden's Wrangler configuration, add the service binding below. Set `service` to the deployed Inkstone Worker's name.
-2. Add `INKSTONE_MAINTENANCE: { runAt(scheduledTime: number): Promise<boolean> }` to NodeWarden's environment type. At the start of its `scheduled` handler, call `ctx.waitUntil(env.INKSTONE_MAINTENANCE.runAt(controller.scheduledTime))`. The binding ignores other minutes.
-3. After the binding works, set `crons = []` under `[triggers]` in the Inkstone Wrangler configuration you deploy.
+1. In NodeWarden's Wrangler configuration, add `rpc` to the top-level `compatibility_flags` if `compatibility_date` is earlier than `2024-04-03`. For a configuration with no flags, use `compatibility_flags = ["rpc"]`.
+2. Add the service binding below. Set `service` to the deployed Inkstone Worker's name.
+3. Add `INKSTONE_MAINTENANCE: { runAt(scheduledTime: number): Promise<boolean> }` to NodeWarden's environment type. At the start of its `scheduled` handler, call `ctx.waitUntil(Promise.resolve(env.INKSTONE_MAINTENANCE.runAt(controller.scheduledTime)))`. The binding ignores other minutes.
+4. After the binding works, set `crons = []` under `[triggers]` in the Inkstone Wrangler configuration you deploy.
 
 ```toml
 [[services]]

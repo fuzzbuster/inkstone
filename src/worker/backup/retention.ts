@@ -5,9 +5,16 @@ import type { TargetRow } from './engine'
 import type { Snapshot } from './snapshot'
 
 const DIGIT = '[0-9]'
-const ARCHIVE_PATH_GLOB = `backups/inkstone-backup-${DIGIT.repeat(8)}-${DIGIT.repeat(6)}-${DIGIT.repeat(3)}.zip`
+const ARCHIVE_PREFIX = 'backups/inkstone-backup-'
+const ARCHIVE_PATH_GLOB = `${ARCHIVE_PREFIX}????????-??????-???.zip`
+const DATE_START = ARCHIVE_PREFIX.length + 1
+const TIME_START = DATE_START + 9
+const MILLIS_START = TIME_START + 7
 const TRACKED_ARCHIVES = `FROM backup_archives
-   WHERE user_id = ?1 AND target_id = ?2 AND destination = ?3 AND archive_path GLOB ?4`
+   WHERE user_id = ?1 AND target_id = ?2 AND destination = ?3 AND archive_path GLOB ?4
+     AND substr(archive_path, ${DATE_START}, 8) GLOB '${DIGIT.repeat(8)}'
+     AND substr(archive_path, ${TIME_START}, 6) GLOB '${DIGIT.repeat(6)}'
+     AND substr(archive_path, ${MILLIS_START}, 3) GLOB '${DIGIT.repeat(3)}'`
 const NEWEST_FIRST = 'ORDER BY created_at DESC, archive_path DESC'
 const CLEANUP_LIMIT = 50
 

@@ -106,9 +106,10 @@ bucket_name = "inkstone-note-bodies"
 
 Inkstone 使用一个 Cloudflare Cron Trigger，在每个 UTC 整点和第 15、45 分钟运行。如果两个 Worker 都部署在同一 Cloudflare 账户，可以用 NodeWarden 现有的五分钟触发器一并运行 Inkstone 的定时任务。
 
-1. 在 NodeWarden 的 Wrangler 配置中添加下方的服务绑定。把 `service` 设为实际部署的 Inkstone Worker 名称。
-2. 在 NodeWarden 的环境类型中添加 `INKSTONE_MAINTENANCE: { runAt(scheduledTime: number): Promise<boolean> }`，然后在其 `scheduled` 处理函数开头调用 `ctx.waitUntil(env.INKSTONE_MAINTENANCE.runAt(controller.scheduledTime))`。绑定在其它分钟直接返回。
-3. 确认绑定能运行后，将部署所用的 Inkstone Wrangler 配置中 `[triggers]` 下的 `crons` 设为 `[]`。
+1. 如果 NodeWarden Wrangler 配置的 `compatibility_date` 早于 `2024-04-03`，在顶层 `compatibility_flags` 中加入 `rpc`。如果当前没有兼容性标志，使用 `compatibility_flags = ["rpc"]`。
+2. 添加下方的服务绑定。把 `service` 设为实际部署的 Inkstone Worker 名称。
+3. 在 NodeWarden 的环境类型中添加 `INKSTONE_MAINTENANCE: { runAt(scheduledTime: number): Promise<boolean> }`，然后在其 `scheduled` 处理函数开头调用 `ctx.waitUntil(Promise.resolve(env.INKSTONE_MAINTENANCE.runAt(controller.scheduledTime)))`。绑定在其它分钟直接返回。
+4. 确认绑定能运行后，将部署所用的 Inkstone Wrangler 配置中 `[triggers]` 下的 `crons` 设为 `[]`。
 
 ```toml
 [[services]]

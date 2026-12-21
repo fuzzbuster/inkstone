@@ -36,14 +36,23 @@ describe('editor keyboard behavior', () => {
     expect(target.state.doc.toString()).toBe('[Link label]()')
   })
 
-  it('leaves tab-number shortcuts alone and formats headings with Alt instead', () => {
+  it.each([1, 2])('leaves browser tab %i alone and formats headings with Alt', (level) => {
     const target = editor('Title')
-    expect(key(target, { key: '1', code: 'Digit1' })).toBe(false)
+    const keyForLevel = { key: String(level), code: `Digit${level}` }
+    expect(key(target, keyForLevel)).toBe(false)
     expect(target.state.doc.toString()).toBe('Title')
-    expect(key(target, { key: '1', code: 'Digit1', altKey: true })).toBe(true)
-    expect(target.state.doc.toString()).toBe('# Title')
+    expect(key(target, { ...keyForLevel, altKey: true })).toBe(true)
+    expect(target.state.doc.toString()).toBe(`${'#'.repeat(level)} Title`)
     expect(key(target, { key: '0', code: 'Digit0', altKey: true })).toBe(true)
     expect(target.state.doc.toString()).toBe('Title')
+  })
+
+  it('toggles bold with the standard shortcut', () => {
+    const target = editor('Text')
+    expect(key(target, { key: 'b', code: 'KeyB' })).toBe(true)
+    expect(target.state.doc.toString()).toBe('**Text**')
+    expect(key(target, { key: 'b', code: 'KeyB' })).toBe(true)
+    expect(target.state.doc.toString()).toBe('Text')
   })
 
   it('supports Shift-Z redo on Windows as well as the platform default', () => {

@@ -14,6 +14,7 @@ import { codeFenceSource, tagSource, wikiLinkSource, type CompletionSources } fr
 import { pasteExtension, type PasteHandlers } from './paste';
 import { completeCodeFenceOnEnter, smartEnter, tableTab } from './commands';
 import { editorKeymap } from './shortcuts';
+import { slashCommandSource } from './slash-commands';
 import { livePreview } from './live-preview';
 import { noteSearch } from './search';
 import type { Heading } from '../lib/markdown/renderer';
@@ -83,6 +84,7 @@ export function CodeEditor({ value, live = false, noteTitle = '', onHeadings, on
                     wikiLinkSource(() => cbRef.current.sources),
                     tagSource(() => cbRef.current.sources),
                     codeFenceSource,
+                    slashCommandSource,
                 ],
                 activateOnTyping: true,
                 closeOnBlur: true,

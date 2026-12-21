@@ -1262,7 +1262,7 @@ console.log('[registration toggle]')
   }
 
   console.log('[attachment backup round-trip]')
-  const roundTripContent = '\uFEFF# Attachment backup round-trip\r\n\r\nbackup-attachment-round-trip 正文🙂'
+  const roundTripContent = '\uFEFF# Attachment backup round-trip\r\n\r\nbackup-attachment-round-trip \u6b63\u6587🙂'
   const roundTripNote = await owner.req('POST', '/api/notes', {
     title: 'Attachment backup round-trip',
     content: roundTripContent,

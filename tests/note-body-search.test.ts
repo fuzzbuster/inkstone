@@ -88,13 +88,13 @@ it('finds matching D1 and R2 bodies after newer nonmatches with the same title r
 it('preserves full-text matches through a rebuild and a retried queue drain', async () => {
   const user = 'fts-owner'
   const id = 'r2-fts-note'
-  await createNote(id, user, 'Report', 'before 中文检索 after')
-  await createNote('d1-fts-note', user, 'Local report', 'before 中文检索 after', { d1: true })
+  await createNote(id, user, 'Report', 'before \u4e2d\u6587\u68c0\u7d22 after')
+  await createNote('d1-fts-note', user, 'Local report', 'before \u4e2d\u6587\u68c0\u7d22 after', { d1: true })
   expect(await rebuildFtsIndex(env, user)).toBe(2)
-  const initial = await searchUserNotes(env, user, '中文检索', 5, true, false)
+  const initial = await searchUserNotes(env, user, '\u4e2d\u6587\u68c0\u7d22', 5, true, false)
   expect(initial.mode).toBe('fts')
   expect(new Set(initial.results.map(({ note }) => note.id))).toEqual(new Set([id, 'd1-fts-note']))
-  expect(initial.results.every(({ snippet }) => snippet.includes('before 中文检索 after'))).toBe(true)
+  expect(initial.results.every(({ snippet }) => snippet.includes('before \u4e2d\u6587\u68c0\u7d22 after'))).toBe(true)
 
   const next = await storeNoteBody(env, 'body queuewinner')
   await env.DB.batch([
@@ -110,7 +110,7 @@ it('preserves full-text matches through a rebuild and a retried queue drain', as
   expect(updated.mode).toBe('fts')
   expect(updated.results.map(({ note, snippet }) => [note.id, note.rev, snippet]))
     .toEqual([[id, 2, 'body queuewinner']])
-  expect((await searchUserNotes(env, user, '中文检索', 5, true, false)).results.map(({ note }) => note.id))
+  expect((await searchUserNotes(env, user, '\u4e2d\u6587\u68c0\u7d22', 5, true, false)).results.map(({ note }) => note.id))
     .toEqual(['d1-fts-note'])
 })
 

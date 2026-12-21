@@ -1146,6 +1146,7 @@ export const ZH_CN_MESSAGES = {
     "workspace.edit_only": "仅编辑",
     "workspace.enhanced_code_block": "增强代码块",
     "workspace.export": "导出",
+    "workspace.export_attachment_failed": "无法下载附件 {id}。",
     "workspace.export_failed": "导出失败",
     "workspace.export_html": "导出 HTML",
     "workspace.export_markdown": "导出 Markdown",

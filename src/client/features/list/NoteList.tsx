@@ -398,12 +398,10 @@ const NoteRow = memo(function NoteRow({ note, highlight, density, tagColors, pos
             }
         }
         const payload = { title: note.title, content };
-        if (format === 'md') {
-            exportNoteAsMarkdown(payload);
-            return;
-        }
         try {
-            if (format === 'html')
+            if (format === 'md')
+                await exportNoteAsMarkdown(payload);
+            else if (format === 'html')
                 await exportNoteAsHtml(payload, locale);
             else
                 await exportNoteAsPdf(payload, locale);

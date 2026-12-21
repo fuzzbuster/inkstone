@@ -13,7 +13,7 @@ import {
   MARKDOWN_BACKUP_VERSION,
 } from '@shared/backup-format'
 import { APP_VERSION, LIMITS } from '@shared/constants'
-import { extractAttachmentIds } from '@shared/markdown-utils'
+import { extractAttachmentIds, rewriteAttachmentReferences } from '@shared/markdown-utils'
 import { truncateText } from '@shared/text-utils'
 import type { ExportBundle } from '@shared/types'
 import { estimateZipSizeFromSizes } from '@shared/zip'
@@ -71,9 +71,6 @@ interface AttachmentSnapshotRow {
 const encoder = new TextEncoder()
 const NOTE_PAGE_SIZE = 100
 const ATTACHMENT_LOOKUP_BATCH = 200
-const ATTACHMENT_REFERENCE_RE =
-  /(?:https?:\/\/[^/\s<>"']+)?\/api\/files\/([0-9a-hjkmnp-tv-z]{26})(?=$|[\s>)\]"'?#])/g
-
 export async function buildSnapshot(env: Env, userId: string): Promise<Snapshot> {
   const folderResult = await env.DB.prepare(
     `SELECT f.id, f.parent_id, f.name, f.icon, f.color, f.position, f.created_at, f.updated_at
@@ -141,7 +138,7 @@ export async function buildSnapshot(env: Env, userId: string): Promise<Snapshot>
       }
       usedPaths.add(path.toLowerCase())
 
-      const rendered = renderNoteBody(note.content, path, attachmentPathById, noteAttachmentIds)
+      const rendered = renderNoteBody(note.content, path, attachmentPathById)
       const bytes = encoder.encode(rendered)
       const sha256 = await sha256Hex(bytes)
       const attachmentHashes = [...new Set(
@@ -176,7 +173,6 @@ export async function buildSnapshot(env: Env, userId: string): Promise<Snapshot>
           path,
           sha256,
           attachmentPathById,
-          noteAttachmentIds,
         ),
       })
     }
@@ -406,12 +402,10 @@ function renderNoteBody(
   content: string,
   notePath: string,
   attachmentPaths: ReadonlyMap<string, string>,
-  referencedIds: ReadonlySet<string>,
 ): string {
-  return content.replace(ATTACHMENT_REFERENCE_RE, (match, id: string) => {
-    if (!referencedIds.has(id)) return match
+  return rewriteAttachmentReferences(content, ({ id }) => {
     const attachmentPath = attachmentPaths.get(id)
-    return attachmentPath ? relativeBackupUrl(notePath, attachmentPath) : match
+    return attachmentPath ? relativeBackupUrl(notePath, attachmentPath) : undefined
   })
 }
 
@@ -423,14 +417,13 @@ async function openPlannedNote(
   notePath: string,
   expectedSha256: string,
   attachmentPaths: ReadonlyMap<string, string>,
-  referencedIds: ReadonlySet<string>,
 ): Promise<ReadableStream<Uint8Array>> {
   const row = await env.DB.prepare(
     `SELECT ${NOTE_COLUMNS_FULL} FROM notes n
       WHERE n.user_id = ?1 AND n.id = ?2 AND n.rev = ?3`,
   ).bind(userId, noteId, expectedRev).first<NoteRow>()
   if (!row) throw new Error(`A note changed while the backup was running: ${noteId}`)
-  const bytes = encoder.encode(renderNoteBody(row.content, notePath, attachmentPaths, referencedIds))
+  const bytes = encoder.encode(renderNoteBody(row.content, notePath, attachmentPaths))
   if ((await sha256Hex(bytes)) !== expectedSha256) {
     throw new Error(`A note changed while the backup was running: ${row.title}`)
   }

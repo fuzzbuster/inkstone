@@ -1,11 +1,16 @@
+import { getAttachmentReferences, rewriteAttachmentReferences } from '@shared/markdown-utils'
 import { renderMarkdown } from './markdown/renderer'
 import { renderPendingDrawings } from './markdown/drawings'
 import { exportDrawingNote } from './excalidraw/drawing-note'
+import { t } from './i18n'
 
 const KATEX_CSS_URL = 'https://cdn.jsdelivr.net/npm/katex@0.18.1/dist/katex.min.css'
 
 export function downloadTextFile(filename: string, text: string, mime: string): void {
-  const blob = new Blob([text], { type: mime })
+  downloadBlob(filename, new Blob([text], { type: mime }))
+}
+
+function downloadBlob(filename: string, blob: Blob): void {
   const url = URL.createObjectURL(blob)
   const anchor = document.createElement('a')
   anchor.href = url
@@ -16,11 +21,37 @@ export function downloadTextFile(filename: string, text: string, mime: string): 
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-export function exportNoteAsMarkdown(note: { title: string; content: string }): void {
+export async function exportNoteAsMarkdown(note: { title: string; content: string }): Promise<void> {
   const title = note.title.trim()
+  const base = safeFileName(title) || 'note'
   const frontMatter = title ? `---\ntitle: ${JSON.stringify(title)}\n---\n\n` : ''
-  const content = exportDrawingNote(note.content, title) ?? `${frontMatter}${note.content}`
-  downloadTextFile(`${safeFileName(title) || 'note'}.md`, content, 'text/markdown;charset=utf-8')
+  const drawing = exportDrawingNote(note.content, title)
+  const matches = drawing ? [] : getAttachmentReferences(note.content).filter(({ url }) => isLocalFileUrl(url))
+  if (!matches.length) {
+    downloadTextFile(`${base}.md`, drawing ?? `${frontMatter}${note.content}`, 'text/markdown;charset=utf-8')
+    return
+  }
+
+  const files: Array<{ name: string; input: Blob }> = []
+  const paths = new Map<string, string>()
+  for (const { id } of matches) {
+    if (paths.has(id)) continue
+    const response = await fetch(`/api/files/${id}`, { credentials: 'same-origin', redirect: 'error' })
+    if (!response.ok) throw new Error(t('workspace.export_attachment_failed', { id }))
+    const name = /filename\*=UTF-8''([^;]+)/i.exec(response.headers.get('Content-Disposition') ?? '')?.[1]
+    const filename = name ? safeFileName(decodeURIComponent(name)) : ''
+    const path = `attachments/${id}${filename ? `-${filename}` : ''}`
+    paths.set(id, path.split('/').map((part) => encodeURIComponent(part).replace(/[()]/g, (char) => char === '(' ? '%28' : '%29')).join('/'))
+    files.push({ name: path, input: await response.blob() })
+  }
+
+  const content = rewriteAttachmentReferences(note.content, ({ id, url }) => isLocalFileUrl(url) ? paths.get(id) : undefined)
+  const { downloadZip } = await import('client-zip')
+  downloadBlob(`${base}.zip`, await downloadZip([{ name: `${base}.md`, input: frontMatter + content }, ...files]).blob())
+}
+
+function isLocalFileUrl(url: string): boolean {
+  return URL.parse(url, window.location.origin)?.origin === window.location.origin
 }
 
 export async function exportNoteAsHtml(note: { title: string; content: string }, language: string): Promise<void> {
@@ -104,9 +135,9 @@ function blobToDataUrl(blob: Blob): Promise<string | null> {
 
 function safeFileName(title: string): string {
   return title
-    .replace(/[\\/:*?"<>|]/g, ' ')
+    .replace(/[\\/:*?"<>|\x00-\x1f]/g, ' ')
     .replace(/\s+/g, ' ')
-    .trim()
+    .replace(/^[ .]+|[ .]+$/g, '')
     .slice(0, 80)
 }
 

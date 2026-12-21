@@ -1145,6 +1145,7 @@ export const EN_US_MESSAGES = {
     "workspace.edit_only": "Edit only",
     "workspace.enhanced_code_block": "Enhanced code block",
     "workspace.export": "Export",
+    "workspace.export_attachment_failed": "Attachment {id} could not be downloaded.",
     "workspace.export_failed": "Export failed",
     "workspace.export_html": "Export as HTML",
     "workspace.export_markdown": "Export as Markdown",

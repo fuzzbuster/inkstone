@@ -1147,6 +1147,7 @@ export const VI_VN_MESSAGES = {
     "workspace.edit_only": "Chỉ chỉnh sửa",
     "workspace.enhanced_code_block": "Khối mã nâng cao",
     "workspace.export": "Xuất",
+    "workspace.export_attachment_failed": "Không thể tải xuống tệp đính kèm {id}.",
     "workspace.export_failed": "Không thể xuất",
     "workspace.export_html": "Xuất dưới dạng HTML",
     "workspace.export_markdown": "Xuất dưới dạng Markdown",

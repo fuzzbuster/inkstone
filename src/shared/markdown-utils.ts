@@ -3,7 +3,7 @@ import { parseDocument } from 'yaml'
 import { truncateText } from './text-utils'
 
 
-export function stripCodeRegions(text: string): string {
+export function stripCodeRegions(text: string, preserveOffsets = false): string {
   const lines = text.split('\n')
   let inFence = false
   let fenceChar = ''
@@ -11,7 +11,7 @@ export function stripCodeRegions(text: string): string {
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!
-    const m = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/.exec(line)
+    const m = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/.exec(line.replace(/\r$/, ''))
     if (m) {
       const marker = m[1]!
       const ch = marker[0]!
@@ -19,17 +19,17 @@ export function stripCodeRegions(text: string): string {
         inFence = true
         fenceChar = ch
         fenceLen = marker.length
-        lines[i] = ''
+        lines[i] = preserveOffsets ? ' '.repeat(line.length) : ''
         continue
       }
       if (ch === fenceChar && marker.length >= fenceLen && !m[2]!.trim()) {
         inFence = false
-        lines[i] = ''
+        lines[i] = preserveOffsets ? ' '.repeat(line.length) : ''
         continue
       }
     }
     if (inFence) {
-      lines[i] = ''
+      lines[i] = preserveOffsets ? ' '.repeat(line.length) : ''
       continue
     }
     lines[i] = line.replace(/`+[^`\n]*`+/g, (s) => ' '.repeat(s.length))
@@ -443,50 +443,80 @@ export function extractWikiLinks(content: string): WikiLink[] {
 }
 
 const ATTACHMENT_REFERENCE_RE =
-  /(?:^|[\s(<"'=])(?:https?:\/\/[^/\s<>"']+)?\/api\/files\/([0-9a-hjkmnp-tv-z]{26})(?=$|[\s>)\]"'?#])/g
+  /(?:^|[\s(<"'=])((?:https?:\/\/[^/\s<>"']+)?\/api\/files\/([0-9a-hjkmnp-tv-z]{26}))(?=$|[\s>)\]"'?#])/g
 
-
-export function extractAttachmentIds(content: string): string[] {
-  const body = splitFrontMatter(content).body
-  const ids = new Set<string>()
-  for (const match of stripCodeRegions(body).matchAll(ATTACHMENT_REFERENCE_RE)) ids.add(match[1]!)
-  // md-example fences are rendered as live markdown by the client renderer,
-  // so references inside them count even though stripCodeRegions discards
-  // them as ordinary code regions.
-  for (const inner of markdownExampleBodies(body)) {
-    for (const id of extractAttachmentIds(inner)) ids.add(id)
-  }
-  return [...ids]
+interface AttachmentReference {
+  id: string
+  url: string
+  from: number
+  to: number
 }
 
-function markdownExampleBodies(text: string): string[] {
-  const bodies: string[] = []
-  const lines = text.split('\n')
-  let fenceChar = ''
-  let fenceLen = 0
-  let collecting: string[] | null = null
-  for (const line of lines) {
-    const fence = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/.exec(line)
-    if (fence) {
-      const marker = fence[1]!
-      if (!fenceChar && !(marker[0] === '`' && fence[2]!.includes('`'))) {
-        fenceChar = marker[0]!
-        fenceLen = marker.length
-        if (/^\s*(?:md-example|markdown-example)\b/.test(fence[2] ?? '')) collecting = []
-        continue
-      } else if (marker[0]! === fenceChar && marker.length >= fenceLen && !(fence[2] ?? '').trim()) {
-        // A closing fence may only be followed by spaces or tabs.
-        if (collecting !== null) bodies.push(collecting.join('\n'))
-        collecting = null
-        fenceChar = ''
-        fenceLen = 0
-        continue
+export function getAttachmentReferences(content: string): AttachmentReference[] {
+  const references: AttachmentReference[] = []
+  const scan = (source: string, offset: number) => {
+    const bodyOffset = markdownBodyOffset(source)
+    const body = source.slice(bodyOffset)
+    const start = offset + bodyOffset
+    for (const match of stripCodeRegions(body, true).matchAll(ATTACHMENT_REFERENCE_RE)) {
+      const url = match[1]!
+      const from = start + match.index! + match[0].length - url.length
+      references.push({ id: match[2]!, url, from, to: from + url.length })
+    }
+
+    let fence: RegExpExecArray | null = null
+    let exampleStart = -1
+    for (const line of body.matchAll(/^([^\n]*)(?:\n|$)/gm)) {
+      const marker = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/.exec(line[1]!.replace(/\r$/, ''))
+      if (!marker) continue
+      if (!fence) {
+        if (marker[1]![0] === '`' && marker[2]!.includes('`')) continue
+        fence = marker
+        if (/^\s*(?:md-example|markdown-example)\b/.test(marker[2]!)) {
+          exampleStart = line.index! + line[0].length
+        }
+      } else if (
+        marker[1]![0] === fence[1]![0] && marker[1]!.length >= fence[1]!.length && !marker[2]!.trim()
+      ) {
+        if (exampleStart >= 0) scan(body.slice(exampleStart, line.index!), start + exampleStart)
+        fence = null
+        exampleStart = -1
       }
     }
-    if (collecting !== null) collecting.push(line)
+    if (exampleStart >= 0) scan(body.slice(exampleStart), start + exampleStart)
   }
-  if (collecting) bodies.push(collecting.join('\n'))
-  return bodies
+
+  scan(content, 0)
+  return references.sort((a, b) => a.from - b.from)
+}
+
+export function extractAttachmentIds(content: string): string[] {
+  return [...new Set(getAttachmentReferences(content).map(({ id }) => id))]
+}
+
+export function rewriteAttachmentReferences(
+  content: string,
+  lookup: (reference: AttachmentReference) => string | undefined,
+): string {
+  let rewritten = ''
+  let offset = 0
+  for (const reference of getAttachmentReferences(content)) {
+    const replacement = lookup(reference)
+    if (replacement === undefined) continue
+    rewritten += content.slice(offset, reference.from) + replacement
+    offset = reference.to
+  }
+  return rewritten + content.slice(offset)
+}
+
+export function markdownBodyOffset(source: string): number {
+  const { lineOffset } = parseFrontMatter(source)
+  let offset = 0
+  for (let line = 0; line < lineOffset; line++) {
+    const newline = source.indexOf('\n', offset)
+    offset = newline >= 0 ? newline + 1 : source.length
+  }
+  return offset || Number(source.startsWith('\uFEFF'))
 }
 
 export function normalizeLinkKey(title: string): string {

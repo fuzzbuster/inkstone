@@ -1025,6 +1025,7 @@ export const VI_VN_MESSAGES = {
     "share.unchanged": "•••••• (không đổi)",
     "share.update_settings": "Cập nhật cài đặt",
     "share.view_content": "Xem nội dung",
+    "share.view_raw_text": "Xem văn bản gốc",
     "share.visits": " lượt xem",
     "shell.add_to_remove_from_favorites": "Thêm vào hoặc bỏ khỏi mục yêu thích",
     "shell.collapse_expand_list": "Thu gọn/mở rộng danh sách",

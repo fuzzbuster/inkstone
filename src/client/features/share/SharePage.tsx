@@ -201,6 +201,11 @@ export function SharePage({ slug }: {
             {note?.site.name ?? 'Inkstone'}
           </span>
           <span className="flex-1"/>
+          {note?.share.rawUrl && (
+            <a href={note.share.rawUrl} className="inline-flex min-h-9 items-center text-[12px] text-[var(--text-secondary)] hover:text-[var(--accent)]">
+              {t("share.view_raw_text")}
+            </a>
+          )}
           <Tooltip label={t("share.switch_theme")} side="left">
             <button type="button" onClick={toggleTheme} aria-label={t("share.switch_theme")} className="inline-flex size-9 items-center justify-center rounded-[var(--r-md)] text-[var(--text-tertiary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] md:size-7">
               {dark ? <Sun size={14}/> : <Moon size={14}/>}

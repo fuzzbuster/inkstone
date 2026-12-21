@@ -1024,6 +1024,7 @@ export const ZH_CN_MESSAGES = {
     "share.unchanged": "••••••（不变）",
     "share.update_settings": "更新设置",
     "share.view_content": "查看内容",
+    "share.view_raw_text": "查看原文",
     "share.visits": "次访问",
     "shell.add_to_remove_from_favorites": "收藏 / 取消收藏",
     "shell.collapse_expand_list": "折叠 / 展开列表",

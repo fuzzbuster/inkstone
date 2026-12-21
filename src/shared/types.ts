@@ -465,6 +465,7 @@ export interface ShareInfo {
   slug: string
   noteId: string
   url: string
+  rawUrl?: string
   hasPassword: boolean
   expiresAt: number | null
   views: number
@@ -483,7 +484,7 @@ export interface PublicNote {
   createdAt: number
   author: { name: string; avatarUrl: string }
   site: { name: string }
-  share: { slug: string }
+  share: { slug: string; rawUrl?: string }
 }
 
 

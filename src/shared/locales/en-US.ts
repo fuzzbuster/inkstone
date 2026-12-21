@@ -1023,6 +1023,7 @@ export const EN_US_MESSAGES = {
     "share.unchanged": "•••••• (unchanged)",
     "share.update_settings": "Update settings",
     "share.view_content": "View content",
+    "share.view_raw_text": "View raw text",
     "share.visits": " visits",
     "shell.add_to_remove_from_favorites": "Add to / remove from favorites",
     "shell.collapse_expand_list": "Collapse/expand list",

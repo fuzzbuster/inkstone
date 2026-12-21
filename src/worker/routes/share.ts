@@ -18,12 +18,14 @@ import {
   recordLoginFailure,
   ThrottleError,
 } from '../lib/throttle'
-import { requireAuth } from '../middleware/auth'
+import { requireAuth, requireClientHeader } from '../middleware/auth'
 
 
 export const shareManageRoutes = new Hono<AppBindings>()
 
 export const shareRoutes = new Hono<AppBindings>()
+
+export const rawShareRoutes = new Hono<AppBindings>()
 
 export const sharePageRoutes = new Hono<AppBindings>()
 
@@ -37,15 +39,26 @@ interface ShareRow {
   created_at: number
 }
 
-function toShareInfo(row: ShareRow, origin: string): ShareInfo {
+function toShareInfo(row: ShareRow & { deleted_at?: number | null }, origin: string): ShareInfo {
   return {
     slug: row.slug,
     noteId: row.note_id,
     url: `${origin}/s/${row.slug}`,
+    rawUrl: row.deleted_at == null ? rawShareUrl(row, origin) : undefined,
     hasPassword: Boolean(row.password_hash),
     expiresAt: row.expires_at,
     views: row.views,
     createdAt: row.created_at,
+  }
+}
+
+function isShareExpired(expiresAt: number | null): boolean {
+  return expiresAt !== null && expiresAt <= Date.now()
+}
+
+function rawShareUrl(share: ShareRow, origin: string): string | undefined {
+  if (!share.password_hash && !isShareExpired(share.expires_at)) {
+    return `${origin}/r/${share.slug}`
   }
 }
 
@@ -71,10 +84,12 @@ shareManageRoutes.get('/', async (c) => {
 
 shareManageRoutes.get('/:noteId', async (c) => {
   const row = await c.env.DB.prepare(
-    `SELECT * FROM shares WHERE note_id = ?1 AND user_id = ?2`,
+    `SELECT s.*, n.deleted_at
+       FROM shares s JOIN notes n ON n.id = s.note_id AND n.user_id = s.user_id
+      WHERE s.note_id = ?1 AND s.user_id = ?2`,
   )
     .bind(c.req.param('noteId'), c.get('userId'))
-    .first<ShareRow>()
+    .first<ShareRow & { deleted_at: number | null }>()
   if (!row) return c.json({ share: null })
   return c.json({ share: toShareInfo(row, new URL(c.req.url).origin) })
 })
@@ -158,11 +173,21 @@ shareManageRoutes.delete('/:noteId', async (c) => {
 })
 
 
-shareRoutes.post('/:slug', async (c) => {
-  const slug = c.req.param('slug')
+shareRoutes.post('/:slug', (c) => readShare(c, c.req.param('slug'), 'json'))
+
+rawShareRoutes.use('*', requireClientHeader)
+rawShareRoutes.get('/:slug', (c) => readShare(c, c.req.param('slug'), 'text'))
+rawShareRoutes.post('/:slug', (c) => readShare(c, c.req.param('slug'), 'text'))
+rawShareRoutes.all('*', () => {
+  throw ApiError.notFound('The link does not exist or has been revoked')
+})
+
+async function readShare(c: Context<AppBindings>, slug: string, format: 'json' | 'text') {
   if (!isValidSlug(slug)) throw ApiError.notFound('The link does not exist or has been revoked')
-  const body = await readOptionalJson<{ password?: string }>(c, JSON_BODY_LIMITS.small, {})
-  const password = typeof body.password === 'string'
+  const body = c.req.method === 'POST'
+    ? await readOptionalJson<{ password?: unknown }>(c, JSON_BODY_LIMITS.small, {})
+    : null
+  const password = typeof body?.password === 'string'
     ? body.password.slice(0, LIMITS.passwordMaxLength)
     : ''
 
@@ -170,7 +195,7 @@ shareRoutes.post('/:slug', async (c) => {
     .bind(slug)
     .first<ShareRow>()
   if (!share) throw ApiError.notFound('The link does not exist or has been revoked')
-  if (share.expires_at && share.expires_at < Date.now()) throw ApiError.notFound('The link has expired')
+  if (isShareExpired(share.expires_at)) throw ApiError.notFound('The link has expired')
 
   if (share.password_hash) {
     if (!password) {
@@ -215,10 +240,14 @@ shareRoutes.post('/:slug', async (c) => {
 
   const note = await c.env.DB.prepare(
     `SELECT n.title, n.content, n.created_at, n.updated_at, u.name, u.avatar_url
-       FROM notes n JOIN users u ON u.id = n.user_id
-      WHERE n.id = ?1 AND n.user_id = ?2 AND n.deleted_at IS NULL`,
+       FROM shares s
+       JOIN notes n ON n.id = s.note_id AND n.user_id = s.user_id
+       JOIN users u ON u.id = n.user_id
+      WHERE s.slug = ?1 AND s.password_hash IS ?2
+        AND (s.expires_at IS NULL OR s.expires_at > ?3)
+        AND n.deleted_at IS NULL`,
   )
-    .bind(share.note_id, share.user_id)
+    .bind(slug, share.password_hash, Date.now())
     .first<{
       title: string
       content: string
@@ -227,11 +256,15 @@ shareRoutes.post('/:slug', async (c) => {
       name: string
       avatar_url: string
     }>()
-  if (!note) throw ApiError.notFound('The note has been deleted')
+  if (!note) throw ApiError.notFound('The shared note is no longer available')
 
-  c.executionCtx?.waitUntil(
-    c.env.DB.prepare(`UPDATE shares SET views = views + 1 WHERE slug = ?1`).bind(slug).run().catch(() => {}),
-  )
+  if (c.req.method !== 'HEAD') {
+    c.executionCtx?.waitUntil(
+      c.env.DB.prepare(`UPDATE shares SET views = views + 1 WHERE slug = ?1`).bind(slug).run().catch(() => {}),
+    )
+  }
+
+  if (format === 'text') return c.text(note.content)
 
   if (share.password_hash) {
     const expiresAt = Math.min(
@@ -248,17 +281,17 @@ shareRoutes.post('/:slug', async (c) => {
     })
   }
 
-  const body_: PublicNote = {
+  const publicNote: PublicNote = {
     title: note.title,
     content: note.content,
     createdAt: note.created_at,
     updatedAt: note.updated_at,
     author: { name: note.name, avatarUrl: note.avatar_url },
     site: { name: c.env.APP_NAME || 'Inkstone' },
-    share: { slug },
+    share: { slug, rawUrl: rawShareUrl(share, new URL(c.req.url).origin) },
   }
-  return c.json(body_)
-})
+  return c.json(publicNote)
+}
 
 
 sharePageRoutes.get('/:slug', async (c) => {
@@ -290,7 +323,7 @@ async function renderShareShell(
   let html = await shell.text()
 
   const siteName = c.env.APP_NAME || 'Inkstone'
-  const expired = row?.expires_at ? row.expires_at < Date.now() : false
+  const expired = row && isShareExpired(row.expires_at)
   const title = row && !expired && !row.password_hash ? publicShareTitle(row.title) : "Content unavailable"
   const description = row && !expired && !row.password_hash ? row.excerpt : ''
 

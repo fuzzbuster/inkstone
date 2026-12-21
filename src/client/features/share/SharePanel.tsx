@@ -46,6 +46,7 @@ export function SharePanel({ onClose, targetNote, onChanged }: {
     const mutationEpoch = useRef(0);
     const loadEpoch = useRef(0);
     const createdTime = useRelativeTime(share?.createdAt ?? 0, Boolean(share));
+    const expired = share?.expiresAt != null && share.expiresAt <= Date.now();
     noteIdRef.current = note?.id ?? null;
     useEffect(() => {
         const epoch = ++loadEpoch.current;
@@ -230,12 +231,17 @@ export function SharePanel({ onClose, targetNote, onChanged }: {
               </div>
 
               <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] pt-2.5 text-[11px] text-[var(--text-quaternary)]">
+                {share.rawUrl && !expired && (
+                  <a href={share.rawUrl} target="_blank" rel="noreferrer" className="inline-flex min-h-7 items-center gap-1 text-[var(--text-secondary)] hover:text-[var(--accent)]">
+                    {t("share.view_raw_text")}<ExternalLink size={11}/>
+                  </a>
+                )}
                 <span className="flex items-center gap-1">
                   <Eye size={11}/>
                   {share.views}{t("share.visits")}</span>
                 {share.hasPassword && <Badge tone="warning">{t("share.passcode_protected")}</Badge>}
-                {share.expiresAt ? (<span className={cn(share.expiresAt < Date.now() && 'text-[var(--danger)]')}>
-                    {share.expiresAt < Date.now()
+                {share.expiresAt ? (<span className={cn(expired && 'text-[var(--danger)]')}>
+                    {expired
                         ? t("share.expired") : t("share.expires_value0", { value0: fullTime(share.expiresAt) })}
                   </span>) : (<span>{t("share.never_expires_71ab34")}</span>)}
                 <span className="ml-auto">{t("common.created")}{createdTime}</span>

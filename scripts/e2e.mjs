@@ -1085,6 +1085,79 @@ if (noteId) {
   await owner.req('DELETE', `/api/share/${noteId}`)
 }
 
+console.log('[raw note sharing]')
+{
+  const reader = makeClient()
+  const content = '---\ntitle: \u793a\u4f8b\n---\n\n**bold**\n<script>plain text</script>\n'
+  const note = await owner.req('POST', '/api/notes', { title: 'Raw share fixture', content })
+  const sharePath = `/api/share/${note.data?.id}`
+  const created = await owner.req('POST', sharePath, {})
+  const slug = created.data?.share?.slug
+  const rawPath = `/r/${slug}`
+  const publicPath = `/api/public/${slug}`
+  const rawUrl = BASE + rawPath
+  const plainText = /^text\/plain;\s*charset=utf-8$/i
+  const visible = await reader.req('POST', publicPath)
+  check('owner and visitor get the same public raw link',
+    note.status === 201 && created.status === 200 && created.data?.share?.rawUrl === rawUrl &&
+      visible.status === 200 && visible.data?.share?.rawUrl === rawUrl)
+  const raw = await fetch(rawUrl)
+  check('raw GET without client headers returns the exact UTF-8 Markdown',
+    raw.status === 200 && plainText.test(raw.headers.get('content-type') ?? '') &&
+      raw.headers.get('cache-control') === 'no-store' &&
+      raw.headers.get('x-content-type-options') === 'nosniff' &&
+      raw.headers.get('x-robots-tag') === 'noindex' &&
+      Buffer.from(await raw.arrayBuffer()).equals(Buffer.from(content)))
+  const head = await fetch(rawUrl, { method: 'HEAD' })
+  check('raw HEAD returns plain text headers and an empty body',
+    head.status === 200 && plainText.test(head.headers.get('content-type') ?? '') && (await head.text()) === '')
+
+  const password = 'e2e-raw-share-passcode'
+  const protectedShare = await owner.req('POST', sharePath, { password })
+  const queryPassword = await reader.req('GET', `${rawPath}?password=${password}`)
+  check('protected raw share hides its link and rejects GET even with a query passcode',
+    protectedShare.status === 200 && protectedShare.data?.share?.rawUrl === undefined &&
+      queryPassword.status === 401 && queryPassword.data?.error?.code === 'password_required')
+  const correct = await reader.req('POST', rawPath, { password })
+  const unlocked = await reader.req('POST', publicPath, { password })
+  check('protected raw POST accepts the passcode without publishing a raw GET link',
+    correct.status === 200 && correct.data === content &&
+      unlocked.status === 200 && unlocked.data?.share?.rawUrl === undefined)
+
+  const wrongStatuses = []
+  for (const path of [rawPath, publicPath, rawPath, publicPath, rawPath]) {
+    wrongStatuses.push((await reader.req('POST', path, { password: 'invalid-passcode' })).status)
+  }
+  const throttled = await reader.req('POST', rawPath, { password })
+  check('raw and rendered readers share the same passcode throttle',
+    wrongStatuses.every((status) => status === 401) && throttled.status === 429 &&
+      throttled.data?.error?.code === 'too_many_attempts')
+
+  const expiring = await owner.req('POST', sharePath, { password: null, expiresIn: 1 })
+  const expiresAt = expiring.data?.share?.expiresAt ?? 0
+  await new Promise((resolve) => setTimeout(resolve, Math.max(1, expiresAt - Date.now())))
+  const expired = await reader.req('GET', rawPath)
+  const expiredShare = await owner.req('GET', sharePath)
+  check('expired share hides its raw link and rejects raw GET',
+    expiring.status === 200 && expired.status === 404 &&
+      expiredShare.status === 200 && expiredShare.data?.share?.rawUrl === undefined)
+  const renewed = await owner.req('POST', sharePath, { expiresIn: null })
+  const available = await reader.req('GET', rawPath)
+  const revoked = await owner.req('DELETE', sharePath)
+  const revokedRaw = await reader.req('GET', rawPath)
+  check('revoking an active share invalidates its raw link',
+    renewed.status === 200 && available.status === 200 && revoked.status === 200 && revokedRaw.status === 404)
+
+  const recreated = await owner.req('POST', sharePath, {})
+  const trashed = await owner.req('DELETE', `/api/notes/${note.data?.id}`)
+  const deleted = await reader.req('GET', `/r/${recreated.data?.share?.slug}`)
+  const trashedShare = await owner.req('GET', sharePath)
+  check('trashed note hides its raw link and rejects raw GET',
+    recreated.status === 200 && trashed.status === 200 && deleted.status === 404 &&
+      trashedShare.status === 200 && trashedShare.data?.share?.rawUrl === undefined)
+  await owner.req('DELETE', `/api/notes/${note.data?.id}/purge`)
+}
+
 console.log('[attachment prune consistency]')
 if (noteId) {
   const form = new FormData()

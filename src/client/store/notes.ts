@@ -6,7 +6,7 @@ import { duplicateNoteTitle } from '@shared/text-utils';
 import { LIMITS } from '@shared/constants';
 import type { AppLocale, Folder, Note, NoteSummary, SortKey, SortOrder, SyncResponse, Tag, ViewKind, } from '@shared/types';
 import { api, ApiError, CLIENT_ID } from '../lib/api';
-import { localDb, publishBroadcast, type BroadcastPayload, type OutboxItem } from '../lib/db';
+import { localDb, publishBroadcast, type BroadcastPayload, type CachedNoteContent, type OutboxItem } from '../lib/db';
 import { folderDescendantIds } from '../lib/folders';
 import { EMPTY_DRAWING_NOTE } from '../lib/excalidraw/drawing-note';
 import { useSession } from './session';
@@ -131,6 +131,7 @@ interface DirtyNoteWrite {
     persisted: Promise<boolean>;
 }
 const dirty = new Map<string, DirtyNoteWrite>();
+const uncommittedNoteWrites = new Map<string, Promise<boolean>>();
 
 const inheritedOutboxWrites = new Map<string, string>();
 type RecoveryResult = Pick<
@@ -1302,6 +1303,39 @@ function commitPendingSummaryDerivation(id: string): void {
 function equalStringArrays(a: readonly string[], b: readonly string[]): boolean {
     return a.length === b.length && a.every((value, index) => value === b[index]);
 }
+function warnAboutUncommittedNotes(event: BeforeUnloadEvent): void {
+    if (useSession.getState().status === 'anonymous')
+        return;
+    event.preventDefault();
+    event.returnValue = true;
+}
+function clearUncommittedNoteWrite(id: string): void {
+    if (uncommittedNoteWrites.delete(id) && !uncommittedNoteWrites.size)
+        window.removeEventListener('beforeunload', warnAboutUncommittedNotes);
+}
+function trackUncommittedNoteWrite(id: string, persisted: Promise<boolean>): void {
+    if (!uncommittedNoteWrites.size)
+        window.addEventListener('beforeunload', warnAboutUncommittedNotes);
+    uncommittedNoteWrites.set(id, persisted);
+    void persisted.then((durable) => {
+        if (durable && uncommittedNoteWrites.get(id) === persisted)
+            clearUncommittedNoteWrite(id);
+    });
+}
+function dropDirtyNoteWrite(id: string): void {
+    dirty.delete(id);
+    clearUncommittedNoteWrite(id);
+}
+function cachedDirtyContent(pending: Omit<DirtyNoteWrite, 'persisted'>): CachedNoteContent {
+    return {
+        content: pending.content,
+        contentDirty: pending.contentDirty,
+        ...(pending.title !== undefined ? { pendingTitle: pending.title } : {}),
+        rev: pending.rev,
+        updatedAt: pending.updatedAt,
+        writeId: pending.writeId,
+    };
+}
 function stageNoteTextWrite(id: string, content: string, title: string | undefined, set: SetNotesState, get: () => NotesState): void {
     const state = get();
     const summary = state.notes[id];
@@ -1314,23 +1348,22 @@ function stageNoteTextWrite(id: string, content: string, title: string | undefin
     const updatedAt = previousDirty?.updatedAt ?? Math.max(Date.now(), summary.updatedAt + 1);
     const contentChanged = state.contents[id] !== content;
     const contentDirty = previousDirty?.contentDirty === true || contentChanged;
-    const payload = {
+    const pending = {
         content,
         contentDirty,
         rev: previousDirty?.rev ?? summary.rev,
         ...(title !== undefined ? { title } : {}),
-    };
-    const persisted = localDb.enqueueOutbox({
-        id: queueId,
-        clientId: CLIENT_ID,
         writeId,
+        queueId,
         dependsOnWriteId,
-        noteId: id,
-        payload,
-        attempts: 0,
-        createdAt: Date.now(),
-    }).then(() => true, () => false);
-    dirty.set(id, { content, contentDirty, ...(title !== undefined ? { title } : {}), rev: payload.rev, writeId, queueId, dependsOnWriteId, updatedAt, persisted });
+        updatedAt,
+    };
+    const persisted = localDb.enqueueOutbox(
+        dirtyOutboxItem(id, pending, Date.now()),
+        cachedDirtyContent(pending),
+    ).then(() => true, () => false);
+    dirty.set(id, { ...pending, persisted });
+    trackUncommittedNoteWrite(id, persisted);
     const titleChanged = title !== undefined && summary.title !== title;
     set((current) => ({
         notes: titleChanged
@@ -1344,14 +1377,6 @@ function stageNoteTextWrite(id: string, content: string, title: string | undefin
         scheduleSummaryDerivation(id, content, updatedAt, set, get);
     if (titleChanged)
         scheduleShellSave(get);
-    void localDb.setContent(id, {
-        content,
-        contentDirty,
-        ...(title !== undefined ? { pendingTitle: title } : {}),
-        rev: payload.rev,
-        updatedAt,
-        writeId,
-    });
     const delay = Math.max(100, useSession.getState().settings.editor.autoSaveDelay);
     window.clearTimeout(saveTimer);
     saveTimer = window.setTimeout(() => void get().flush(), delay);
@@ -1769,7 +1794,7 @@ function discardNoteRuntimeState(id: string, tombstoneCursor?: number | null): v
         if (oldest)
             purgedNoteIds.delete(oldest);
     }
-    dirty.delete(id);
+    dropDirtyNoteWrite(id);
     inheritedOutboxWrites.delete(id);
     validatedRevisions.delete(id);
     noteRequests.delete(id);
@@ -1867,7 +1892,7 @@ async function settleSavedPatch(id: string, submitted: Pick<DirtyNoteWrite, 'con
         adoptNote(saved, set, get);
         return;
     }
-    dirty.delete(id);
+    dropDirtyNoteWrite(id);
     adoptNote(saved, set, get);
 }
 function noteSummaryEqual(a: NoteSummary, b: NoteSummary): boolean {
@@ -1933,7 +1958,7 @@ function outboxAttemptKey(item: OutboxItem): string {
 function replayAttemptKey(item: OutboxItem): string {
     return `${outboxAttemptKey(item)}\u0000${String(item.payload.rev)}`;
 }
-function dirtyOutboxItem(noteId: string, pending: DirtyNoteWrite): OutboxItem {
+function dirtyOutboxItem(noteId: string, pending: Omit<DirtyNoteWrite, 'persisted'>, createdAt = pending.updatedAt): OutboxItem {
     return {
         id: pending.queueId,
         clientId: CLIENT_ID,
@@ -1947,7 +1972,7 @@ function dirtyOutboxItem(noteId: string, pending: DirtyNoteWrite): OutboxItem {
             ...(pending.title !== undefined ? { title: pending.title } : {}),
         },
         attempts: 0,
-        createdAt: pending.updatedAt,
+        createdAt,
     };
 }
 async function loadReplayOutbox(): Promise<OutboxItem[]> {
@@ -1958,8 +1983,14 @@ async function loadReplayOutbox(): Promise<OutboxItem[]> {
         snapshot.forEach(([noteId, pending], index) => {
             if (durable[index] || dirty.get(noteId)?.writeId !== pending.writeId)
                 return;
-            const persisted = localDb.enqueueOutbox(dirtyOutboxItem(noteId, pending)).then(() => true, () => false);
+            const needsCache = uncommittedNoteWrites.has(noteId);
+            const persisted = localDb.enqueueOutbox(
+                dirtyOutboxItem(noteId, pending),
+                needsCache ? cachedDirtyContent(pending) : undefined,
+            ).then(() => true, () => false);
             dirty.set(noteId, { ...pending, persisted });
+            if (needsCache)
+                trackUncommittedNoteWrite(noteId, persisted);
             retried = true;
         });
         if (!retried)
@@ -2250,7 +2281,7 @@ async function replayOutboxNow(get: () => NotesState, set: SetNotesState): Promi
                         continue;
                     const recoveredLatest = !localPending || dirty.get(item.noteId)?.writeId === localPending.writeId;
                     if (localPending && recoveredLatest)
-                        dirty.delete(item.noteId);
+                        dropDirtyNoteWrite(item.noteId);
                     const recoveryResult = { outcome: 'recovered' as const,
                         recoveryReason: server ? 'conflict' as const : 'deleted' as const, copyId };
                     const completed = await settleRecoveredOutbox(item.id, recoveredWriteId, recoveryResult);
@@ -2342,7 +2373,7 @@ export function acknowledgeOutboxResult(result: OutboxResult): void {
             }
             return;
         }
-        dirty.delete(result.noteId);
+        dropDirtyNoteWrite(result.noteId);
         if (result.savedNote?.id === result.noteId) {
             adoptNote(result.savedNote, useNotes.setState, () => useNotes.getState());
             useNotes.setState({ lastSavedAt: Date.now() });
@@ -2388,7 +2419,7 @@ export function acknowledgeOutboxResult(result: OutboxResult): void {
     }
     if (pending.writeId !== result.writeId)
         return;
-    dirty.delete(result.noteId);
+    dropDirtyNoteWrite(result.noteId);
     validatedRevisions.delete(result.noteId);
     const openPane = workspacePaneForNote(result.noteId);
     const wasActive = useUi.getState().activeNoteId === result.noteId;

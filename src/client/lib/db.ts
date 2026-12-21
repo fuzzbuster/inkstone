@@ -1,4 +1,4 @@
-import { clear as clearStore, createStore, del, get, getMany, set, setMany, update } from 'idb-keyval'
+import { clear as clearStore, createStore, del, get, getMany, promisifyRequest, set, setMany, update } from 'idb-keyval'
 import * as idbKeyval from 'idb-keyval'
 import type { UseStore } from 'idb-keyval'
 import type { Folder, Note, NoteSummary, PublicUser, SessionInfo, SiteInfo, Tag } from '@shared/types'
@@ -259,19 +259,32 @@ export const localDb = {
 
   getOutbox: async (): Promise<OutboxItem[]> => normalizeOutbox(await safeGet<unknown>(userScopedKey(KEY.outbox))),
 
-  enqueueOutbox(item: OutboxItem): Promise<void> {
-    return update<OutboxItem[]>(
-      userScopedKey(KEY.outbox),
-      (current) => {
-        const items = normalizeOutbox(current)
-        const previous = items.find((entry) => entry.id === item.id)
-        return [
-          ...items.filter((entry) => entry.id !== item.id),
-          { ...item, createdAt: previous?.createdAt ?? item.createdAt },
-        ]
-      },
-      store,
-    )
+  enqueueOutbox(item: OutboxItem, cachedContent?: CachedNoteContent): Promise<void> {
+    const outboxKey = userScopedKey(KEY.outbox)
+    const upsert = (current: unknown): OutboxItem[] => {
+      const items = normalizeOutbox(current)
+      const previous = items.find((entry) => entry.id === item.id)
+      return [
+        ...items.filter((entry) => entry.id !== item.id),
+        { ...item, createdAt: previous?.createdAt ?? item.createdAt },
+      ]
+    }
+    if (!cachedContent) return update(outboxKey, upsert, store)
+
+    const contentKey = userScopedKey(KEY.content(item.noteId))
+    return store('readwrite', (kv) => {
+      const committed = promisifyRequest<void>(kv.transaction)
+      const request = kv.get(outboxKey)
+      request.onsuccess = () => {
+        try {
+          kv.put(upsert(request.result), outboxKey)
+          kv.put(cachedContent, contentKey)
+        } catch {
+          kv.transaction.abort()
+        }
+      }
+      return committed
+    })
   },
 
   completeOutboxItem(id: string, writeId: string): Promise<void> {

@@ -1,12 +1,20 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Note, SyncResponse } from '@shared/types'
+import type { CachedNoteContent, OutboxItem } from '../lib/db'
 
-const mocks = vi.hoisted(() => ({ queue: [] as any[], get: vi.fn(), patch: vi.fn(), create: vi.fn() }))
+const mocks = vi.hoisted(() => ({
+  queue: [] as OutboxItem[],
+  enqueue: vi.fn<(item: OutboxItem, cache?: CachedNoteContent) => Promise<void>>(),
+  get: vi.fn(), patch: vi.fn(), create: vi.fn(),
+}))
 vi.mock('../lib/db', () => ({
   localDb: {
     scheduleShellSave: vi.fn(), setContent: vi.fn(async () => {}), dropContent: vi.fn(async () => {}),
     getOutbox: async () => mocks.queue,
-    enqueueOutbox: async (item: any) => { mocks.queue = [...mocks.queue.filter((q) => q.id !== item.id), item] },
+    enqueueOutbox: async (item: OutboxItem, cache?: CachedNoteContent) => {
+      await mocks.enqueue(item, cache)
+      mocks.queue = [...mocks.queue.filter((q) => q.id !== item.id), item]
+    },
     completeOutboxItem: async (id: string, writeId: string) => {
       mocks.queue = mocks.queue.filter((q) => q.id !== id || q.writeId !== writeId)
     },
@@ -23,6 +31,7 @@ vi.mock('../lib/api', async () => {
   return { ...actual, api: { ...actual.api, notes: { get: mocks.get, patch: mocks.patch, create: mocks.create } } }
 })
 import { useNotes } from './notes'
+import { useSession } from './session'
 import { ApiError } from '../lib/api'
 
 const note: Note = {
@@ -39,6 +48,7 @@ function sync(remote: Note): SyncResponse {
 beforeEach(() => {
   vi.useFakeTimers()
   mocks.queue = []
+  mocks.enqueue.mockReset()
   mocks.get.mockReset(); mocks.patch.mockReset(); mocks.create.mockReset()
   useNotes.setState({ notes: { [note.id]: note }, contents: { [note.id]: note.content },
     folders: [], tags: [], cursor: 1, pendingCount: 0, online: true })
@@ -69,4 +79,38 @@ it('saves conflicting local edits as a copy without retrying over the server not
   expect(useNotes.getState().contents[note.id]).toBe('remote important edit')
   expect(useNotes.getState().notes[note.id].rev).toBe(3)
   expect(mocks.queue).toHaveLength(0)
+})
+
+it('warns on reload until the latest draft and outbox entry commit', async () => {
+  let commitFirst!: () => void
+  let commitLatest!: () => void
+  mocks.enqueue
+    .mockImplementationOnce(() => new Promise((resolve) => { commitFirst = resolve }))
+    .mockImplementationOnce(() => new Promise((resolve) => { commitLatest = resolve }))
+  const canLeave = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+  useNotes.setState({ online: false })
+  useNotes.getState().editContent(note.id, 'First offline edit')
+  useNotes.getState().editContent(note.id, 'Latest offline edit')
+
+  expect(canLeave()).toBe(false)
+  const sessionStatus = useSession.getState().status
+  useSession.setState({ status: 'anonymous' })
+  const canFinishLogout = canLeave()
+  useSession.setState({ status: sessionStatus })
+  expect(canFinishLogout).toBe(true)
+
+  const [latest, cache] = mocks.enqueue.mock.calls[1]!
+  expect(cache).toMatchObject({ writeId: latest.writeId, content: 'Latest offline edit', rev: note.rev })
+
+  commitFirst()
+  await vi.waitFor(() => expect(mocks.queue).toHaveLength(1))
+  expect(canLeave()).toBe(false)
+
+  commitLatest()
+  await vi.waitFor(() => expect(canLeave()).toBe(true))
+  expect(mocks.queue[0]?.writeId).toBe(latest.writeId)
+  expect(useNotes.getState().pendingCount).toBe(1)
+
+  mocks.patch.mockResolvedValue({ ...note, content: 'Latest offline edit', rev: 2 })
+  await useNotes.getState().flush({ immediate: true })
 })

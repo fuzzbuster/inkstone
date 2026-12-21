@@ -1,5 +1,5 @@
 import { Hono } from 'hono'
-import { Miniflare } from 'miniflare'
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest'
 import { initializeDatabase } from '../src/worker/db/schema'
 import type { AppBindings, Env } from '../src/worker/env'
@@ -13,11 +13,11 @@ import { loadSession } from '../src/worker/middleware/auth'
 import { authRoutes } from '../src/worker/routes/auth'
 import { totpRoutes } from '../src/worker/routes/totp'
 
-const runtime = new Miniflare({
+const runtime = new Miniflare(convertV4MiniflareOptions({
   modules: true,
   script: 'export default { fetch() { return new Response() } }',
   d1Databases: ['DB'],
-})
+}))
 const app = new Hono<AppBindings>()
 app.use('*', loadSession)
 app.route('/api/auth/totp', totpRoutes)

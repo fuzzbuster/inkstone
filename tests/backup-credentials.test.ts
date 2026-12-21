@@ -1,6 +1,6 @@
 import { AwsClient } from 'aws4fetch'
 import { Hono } from 'hono'
-import { Miniflare } from 'miniflare'
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import type { BackupTarget, BackupTargetEditInput, BackupTargetInput } from '../src/shared/types'
 import { SCHEMA_STATEMENTS } from '../src/worker/db/schema'
@@ -72,11 +72,11 @@ const storageFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
 }
 
 beforeAll(async () => {
-  runtime = new Miniflare({
+  runtime = new Miniflare(convertV4MiniflareOptions({
     modules: true,
     script: "export default { fetch() { return new Response('ok') } }",
     d1Databases: ['DB'],
-  })
+  }))
   const db = await runtime.getD1Database('DB') as unknown as D1Database
   const schema = SCHEMA_STATEMENTS.filter((statement) =>
     ['backup_targets', 'login_attempts', 'users'].some((table) =>

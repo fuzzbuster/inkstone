@@ -1,5 +1,5 @@
 import { Hono } from 'hono'
-import { Miniflare } from 'miniflare'
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
 import { afterAll, beforeAll, expect, it } from 'vitest'
 import type { SearchResponse } from '../src/shared/types'
 import { drainAllFtsQueues, drainFtsQueue, hasPendingFtsWork, rebuildFtsIndex } from '../src/worker/db/fts'
@@ -12,12 +12,12 @@ import {
 import { fetchMcpNote, getMcpNoteContext, readMcpNote, searchMcpNotes } from '../src/worker/mcp/retrieval'
 import { searchRoutes, searchUserNotes } from '../src/worker/routes/search'
 
-const runtime = new Miniflare({
+const runtime = new Miniflare(convertV4MiniflareOptions({
   modules: true,
   script: 'export default { fetch() { return new Response() } }',
   d1Databases: ['DB'],
   r2Buckets: ['NOTE_BODIES'],
-})
+}))
 let env: Env
 beforeAll(async () => {
   const bindings = await runtime.getBindings<Env>()

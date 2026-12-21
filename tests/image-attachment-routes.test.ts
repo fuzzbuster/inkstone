@@ -1,5 +1,5 @@
 import { Hono } from 'hono'
-import { Miniflare } from 'miniflare'
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { initializeDatabase } from '../src/worker/db/schema'
 import type { AppBindings, Env } from '../src/worker/env'
@@ -9,12 +9,12 @@ import { filesRoutes } from '../src/worker/routes/files'
 const image = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nngAAAAASUVORK5CYII=', 'base64'))
 const noteId = '00000000000000000000000001'
 
-const runtime = new Miniflare({
+const runtime = new Miniflare(convertV4MiniflareOptions({
   modules: true,
   script: 'export default { fetch() { return new Response() } }',
   d1Databases: ['DB'],
   r2Buckets: ['FILES'],
-})
+}))
 let env: Env
 beforeAll(async () => {
   env = await runtime.getBindings<Env>()

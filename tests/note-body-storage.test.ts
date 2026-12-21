@@ -1,4 +1,4 @@
-import { Miniflare } from 'miniflare'
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
 import { afterAll, beforeAll, expect, it } from 'vitest'
 import { collectAttachmentReferences } from '../src/worker/attachments/references'
 import { migrateNoteBodies, readNoteBody, storeNoteBody, sweepNoteBodies, type NoteBodyEnvironment } from '../src/worker/db/note-bodies'
@@ -9,12 +9,12 @@ let runtime: Miniflare
 let storage: NoteBodyEnvironment
 
 beforeAll(async () => {
-  runtime = new Miniflare({
+  runtime = new Miniflare(convertV4MiniflareOptions({
     modules: true,
     script: "export default { fetch() { return new Response('ok') } }",
     d1Databases: ['DB'],
     r2Buckets: ['NOTE_BODIES'],
-  })
+  }))
   storage = {
     DB: await runtime.getD1Database('DB') as unknown as D1Database,
     NOTE_BODIES: await runtime.getR2Bucket('NOTE_BODIES') as unknown as R2Bucket,

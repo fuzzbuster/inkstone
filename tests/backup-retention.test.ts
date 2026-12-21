@@ -1,6 +1,6 @@
 import { webcrypto } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
-import { Miniflare } from 'miniflare'
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SCHEMA_STATEMENTS } from '../src/worker/db/schema'
 import type { TargetRow } from '../src/worker/backup/engine'
@@ -48,11 +48,11 @@ const rows = () => sqlite.prepare('SELECT archive_path FROM backup_archives ORDE
 
 describe('successful backup retention', () => {
   it('prunes tracked archives on Workerd D1 and leaves malformed filenames in place', async () => {
-    const runtime = new Miniflare({
+    const runtime = new Miniflare(convertV4MiniflareOptions({
       modules: true,
       script: "export default { fetch() { return new Response('ok') } }",
       d1Databases: ['DB'],
-    })
+    }))
     try {
       const database = await runtime.getD1Database('DB') as unknown as D1Database
       const schemas = SCHEMA_STATEMENTS.filter((statement) =>

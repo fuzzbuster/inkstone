@@ -1,4 +1,4 @@
-import { Miniflare } from 'miniflare'
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest'
 import { SCHEMA_STATEMENTS } from '../src/worker/db/schema'
 import type { Env } from '../src/worker/env'
@@ -9,11 +9,11 @@ let db: D1Database
 const userId = 'owner'
 
 beforeAll(async () => {
-  runtime = new Miniflare({
+  runtime = new Miniflare(convertV4MiniflareOptions({
     modules: true,
     script: "export default { fetch() { return new Response('ok') } }",
     d1Databases: ['DB'],
-  })
+  }))
   db = await runtime.getD1Database('DB') as unknown as D1Database
   const schema = SCHEMA_STATEMENTS.filter(sql =>
     /^CREATE TABLE IF NOT EXISTS (folders|notes|changes|mcp_operations) \(/.test(sql)

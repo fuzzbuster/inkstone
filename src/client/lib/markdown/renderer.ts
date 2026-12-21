@@ -73,6 +73,23 @@ md.use(taskLists, { enabled: true, label: false })
     }),
 });
 
+md.inline.ruler.before('emphasis', 'punctuated_strong', (state, silent) => {
+    const { src, pos, posMax } = state;
+    if (silent || pos === 0 || pos + 2 >= posMax || !src.startsWith('**', pos) || src[pos + 2] === '*') return false;
+    const { can_open, can_close } = state.scanDelims(pos, true);
+    if ((can_open && can_close) || md.utils.isWhiteSpace(src.charCodeAt(pos - 1))
+        || md.utils.isWhiteSpace(src.charCodeAt(pos + 2))) return false;
+
+    for (let i = 0; i < 2; i++) {
+        state.push('text', '', 0).content = '*';
+        state.delimiters.push({
+            marker: 0x2A, length: 2, token: state.tokens.length - 1, end: -1, open: true, close: true,
+        });
+    }
+    state.pos += 2;
+    return true;
+});
+
 md.block.ruler.before('hr', 'front_matter', (state, startLine, _endLine, silent) => {
     if (startLine !== 0)
         return false;

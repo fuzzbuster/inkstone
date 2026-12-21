@@ -1,5 +1,6 @@
 import { webcrypto } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
+import { Miniflare } from 'miniflare'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SCHEMA_STATEMENTS } from '../src/worker/db/schema'
 import type { TargetRow } from '../src/worker/backup/engine'
@@ -46,6 +47,37 @@ async function seed() {
 const rows = () => sqlite.prepare('SELECT archive_path FROM backup_archives ORDER BY created_at').all().map(row => row.archive_path)
 
 describe('successful backup retention', () => {
+  it('prunes tracked archives on Workerd D1 and leaves malformed filenames in place', async () => {
+    const runtime = new Miniflare({
+      modules: true,
+      script: "export default { fetch() { return new Response('ok') } }",
+      d1Databases: ['DB'],
+    })
+    try {
+      const database = await runtime.getD1Database('DB') as unknown as D1Database
+      const schemas = SCHEMA_STATEMENTS.filter((statement) =>
+        statement.startsWith('CREATE TABLE IF NOT EXISTS backup_targets') ||
+        statement.startsWith('CREATE TABLE IF NOT EXISTS backup_archives'),
+      )
+      await database.batch(schemas.map((statement) => database.prepare(statement)))
+      await database.prepare(
+        'INSERT INTO backup_targets (id, user_id, type, name, config, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, 1, 1)',
+      ).bind(target.id, target.user_id, target.type, 'Test', target.config).run()
+
+      const remove = vi.fn(async (_path: string) => {})
+      await retainSuccessfulBackup(database, target, snapshot(1), policy(1), remove)
+      const malformed = path(1).replace('20261001', '2026x001')
+      await database.prepare(
+        'INSERT INTO backup_archives SELECT user_id, target_id, destination, ?1, 1 FROM backup_archives LIMIT 1',
+      ).bind(malformed).run()
+      await retainSuccessfulBackup(database, target, snapshot(2), policy(1, ['weekly']), remove)
+      expect(remove.mock.calls.map(([deleted]) => deleted)).toEqual([path(1)])
+      const remaining = await database.prepare('SELECT archive_path FROM backup_archives').all<{ archive_path: string }>()
+      expect(remaining.results.map(({ archive_path }) => archive_path).sort()).toEqual([path(2), malformed].sort())
+    } finally {
+      await runtime.dispose()
+    }
+  })
   it('migrates an existing database additively and idempotently', () => {
     const statements = SCHEMA_STATEMENTS.filter(statement => statement.includes('backup_archives'))
     sqlite.exec('DROP TABLE backup_archives')

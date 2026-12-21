@@ -10,6 +10,7 @@ import { Sidebar } from './Sidebar';
 import { groupExplorerNotes } from './ExplorerNote';
 import { MobileLibraryFilters } from '../shell/MobileLibraryFilters';
 import { NoteList } from '../list/NoteList';
+import { FolderPicker } from '../folders/FolderPicker';
 
 const folder: Folder = { id: 'folder', name: 'Project', parentId: null, icon: null, color: null, position: 0, createdAt: 1, updatedAt: 1 };
 const note: NoteSummary = { id: 'note', title: 'Nested note', excerpt: '', folderId: folder.id, tags: [], isPinned: false, isStarred: false, isArchived: false, wordCount: 0, charCount: 0, rev: 1, position: 0, createdAt: 1, updatedAt: 1, deletedAt: null };
@@ -101,6 +102,23 @@ describe('folder drag feedback', () => {
 });
 
 describe('explorer and collection navigation', () => {
+    it('computes folder paths only for an open picker and preserves nested labels and exclusion', async () => {
+        const readName = vi.fn(() => folder.name);
+        const parent = { ...folder, get name() { return readName(); } };
+        const folders = [parent, { ...folder, id: 'child', parentId: folder.id, name: 'Drafts' }];
+        const onSelect = vi.fn();
+        const props = { title: t('notes.move_to_folder'), folders, onSelect, onClose: vi.fn() };
+        await act(() => root.render(createElement(FolderPicker, { ...props, open: false })));
+        expect(readName).not.toHaveBeenCalled();
+
+        await act(() => root.render(createElement(FolderPicker, { ...props, open: true, excludedIds: new Set([folder.id]) })));
+        const dialog = document.querySelector('[role="dialog"]')!;
+        expect(button(dialog, 'Project / Drafts')).toBeTruthy();
+        expect(button(dialog, 'Project')).toBeUndefined();
+        await click(button(dialog, 'Project / Drafts'));
+        expect(onSelect).toHaveBeenCalledExactlyOnceWith('child');
+    });
+
     it('defaults to a hidden desktop list and reopens it for every collection', () => {
         expect(useUi.getInitialState().listCollapsed).toBe(true);
         for (const view of ['all', 'recent', 'starred', 'unfiled', 'archived', 'trash', 'tag', 'folder'] as const) {

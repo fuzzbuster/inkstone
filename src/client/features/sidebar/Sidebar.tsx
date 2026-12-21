@@ -427,7 +427,6 @@ function FolderRow({ node, notesByFolder, mobile, canOpenToSide, siblings, index
     const patchFolder = useNotes((s) => s.patchFolder);
     const deleteFolder = useNotes((s) => s.deleteFolder);
     const patchNote = useNotes((s) => s.patchNote);
-    const directNoteCount = useNotes((s) => Object.values(s.notes ?? {}).filter((note) => note.folderId === node.id).length);
     const [dropState, setDropState] = useDropState<'none' | 'before' | 'inside' | 'after'>('none');
     const menu = useContextMenu();
     const buttonRef = useRef<HTMLDivElement>(null);
@@ -476,6 +475,7 @@ function FolderRow({ node, notesByFolder, mobile, canOpenToSide, siblings, index
             return;
         removingRef.current = true;
         try {
+            const directNoteCount = Object.values(useNotes.getState().notes).filter((note) => note.folderId === node.id).length;
             const hasContent = directNoteCount > 0 || hasChildren;
             const ok = await confirm({
                 title: t("sidebar.delete_folder_value0", { value0: node.name }),

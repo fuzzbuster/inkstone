@@ -12,6 +12,7 @@ import { FolderPicker } from '../folders/FolderPicker';
 export function groupExplorerNotes(notes: Record<string, NoteSummary>, folders: Folder[], locale: string): Map<string | null, NoteSummary[]> {
     const folderIds = new Set(folders.map((folder) => folder.id));
     const groups = new Map<string | null, NoteSummary[]>();
+    const byTitle = new Intl.Collator(locale, { numeric: true, sensitivity: 'base' }).compare;
     for (const note of Object.values(notes)) {
         if (note.deletedAt || note.isArchived) continue;
         const parent = note.folderId && folderIds.has(note.folderId) ? note.folderId : null;
@@ -20,7 +21,7 @@ export function groupExplorerNotes(notes: Record<string, NoteSummary>, folders: 
         groups.set(parent, siblings);
     }
     for (const siblings of groups.values()) {
-        siblings.sort((a, b) => a.title.localeCompare(b.title, locale, { numeric: true, sensitivity: 'base' }) || a.id.localeCompare(b.id));
+        siblings.sort((a, b) => byTitle(a.title, b.title) || a.id.localeCompare(b.id));
     }
     return groups;
 }

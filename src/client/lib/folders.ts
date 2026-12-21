@@ -1,6 +1,8 @@
 import type { Folder } from '@shared/types';
 import { useUi } from '../store/ui';
 
+const foldersBySnapshot = new WeakMap<readonly Folder[], ReadonlyMap<string, Folder>>();
+
 export function folderDescendantIds(folders: Folder[], rootId: string): Set<string> {
     const children = new Map<string, string[]>();
     for (const folder of folders) {
@@ -22,10 +24,14 @@ export function folderDescendantIds(folders: Folder[], rootId: string): Set<stri
     return ids;
 }
 
-export function folderPath(folders: Folder[], folderId: string | null): Folder[] {
+export function folderPath(folders: readonly Folder[], folderId: string | null): Folder[] {
     if (!folderId)
         return [];
-    const byId = new Map(folders.map((folder) => [folder.id, folder]));
+    let byId = foldersBySnapshot.get(folders);
+    if (!byId) {
+        byId = new Map(folders.map((folder) => [folder.id, folder]));
+        foldersBySnapshot.set(folders, byId);
+    }
     const path: Folder[] = [];
     const visited = new Set<string>();
     let cursor: string | null = folderId;
@@ -34,10 +40,10 @@ export function folderPath(folders: Folder[], folderId: string | null): Folder[]
         const folder = byId.get(cursor);
         if (!folder)
             break;
-        path.unshift(folder);
+        path.push(folder);
         cursor = folder.parentId;
     }
-    return path;
+    return path.reverse();
 }
 
 export function folderPathLabel(folders: Folder[], folderId: string | null, separator = ' / '): string {

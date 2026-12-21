@@ -29,20 +29,23 @@ export function FolderPicker({
     onClose: () => void;
 }) {
     const [query, setQuery] = useState('');
-    const choices = useMemo(() => {
-        const normalized = query.trim().toLocaleLowerCase();
+    const orderedFolders = useMemo(() => {
+        if (!open) return [];
         return (folders ?? [])
             .map((folder) => ({ folder, path: folderPathLabel(folders, folder.id) }))
-            .filter(({ folder, path }) => !excludedIds?.has(folder.id) && (!normalized || path.toLocaleLowerCase().includes(normalized)))
             .sort((a, b) => a.path.localeCompare(b.path));
-    }, [excludedIds, folders, query]);
+    }, [folders, open]);
+    if (!open) return null;
+    const normalized = query.trim().toLocaleLowerCase();
+    const choices = orderedFolders.filter(({ folder, path }) =>
+        !excludedIds?.has(folder.id) && (!normalized || path.toLocaleLowerCase().includes(normalized)));
     const choose = (folderId: string | null) => {
         if (folderId !== currentId)
             onSelect(folderId);
         setQuery('');
         onClose();
     };
-    return (<Drawer open={open} onClose={() => {
+    return (<Drawer open onClose={() => {
         setQuery('');
         onClose();
     }} title={title} width={420}>

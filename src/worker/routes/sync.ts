@@ -3,6 +3,7 @@ import { LIMITS } from '@shared/constants'
 import type { SyncDeletion, SyncResponse } from '@shared/types'
 import type { AppBindings } from '../env'
 import { NOTE_COLUMNS, toFolder, toNoteSummary, toTag, type FolderRow, type NoteRow, type TagRow } from '../db/rows'
+import { NOTE_ONLY_UPSERT } from '../db/writes'
 import { ApiError } from '../lib/errors'
 import { clampInt } from '../lib/request'
 import { requireAuth } from '../middleware/auth'
@@ -103,7 +104,7 @@ syncRoutes.get('/', requireAuth, async (c) => {
     else if (item.entity === 'folder') folderIds.push(item.id)
     else if (item.entity === 'tag') tagIds.push(item.id)
   }
-  const facetsFull = [...latest.values()].some((item) => item.entity === 'note')
+  const facetsFull = changes.some((item) => item.entity === 'note' && item.op !== NOTE_ONLY_UPSERT)
   const settingsChanged = [...latest.values()].some((item) => item.entity === 'settings')
   const profileChanged = [...latest.values()].some((item) => item.entity === 'profile')
   const siteChanged = [...latest.values()].some((item) => item.entity === 'site')

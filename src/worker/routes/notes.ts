@@ -18,6 +18,7 @@ import {
   changeStatement,
   FTS_QUEUE_CONFLICT_SQL,
   LINK_TARGET_SUBQUERY,
+  NOTE_ONLY_UPSERT,
   pruneOrphanTags,
 } from '../db/writes'
 import { fromBase64Url, fromUtf8, sha256Hex, toBase64Url, utf8 } from '../lib/encoding'
@@ -443,6 +444,7 @@ notesRoutes.patch('/:id', async (c) => {
 
   const statements: D1PreparedStatement[] = [update]
   let derivedTags: string[] | null = null
+  let tagsChanged = false
 
   if (contentChanged && !body.quiet && row.content) {
     const bigChange = Math.abs(newContent.length - row.content.length) >= SNAPSHOT_DIFF_THRESHOLD
@@ -488,7 +490,8 @@ notesRoutes.patch('/:id', async (c) => {
     })
     statements.push(...derived.statements)
     derivedTags = derived.tags
-    if (contentChanged && !sameTagSet(splitTags(row.tag_names), derived.tags)) {
+    tagsChanged = !sameTagSet(splitTags(row.tag_names), derived.tags)
+    if (contentChanged && tagsChanged) {
       statements.push(
         c.env.DB.prepare(
           `DELETE FROM tags WHERE user_id = ?1 AND is_manual = 0
@@ -499,13 +502,15 @@ notesRoutes.patch('/:id', async (c) => {
     }
   }
 
+  const archiveChanged = typeof body.isArchived === 'boolean' && Number(body.isArchived) !== row.is_archived
+  const changeOp = tagsChanged || archiveChanged ? 'upsert' : NOTE_ONLY_UPSERT
   statements.push(
     c.env.DB.prepare(
       `INSERT INTO changes (user_id, entity, entity_id, op, at)
-       SELECT ?1, 'note', ?2, 'upsert', ?3
-        WHERE ${shiftSqlPlaceholders(mutationGuard, 3)}
+       SELECT ?1, 'note', ?2, ?3, ?4
+        WHERE ${shiftSqlPlaceholders(mutationGuard, 4)}
        RETURNING seq`,
-    ).bind(userId, id, now, ...mutationValues),
+    ).bind(userId, id, changeOp, now, ...mutationValues),
   )
 
   const results = await c.env.DB.batch(statements)

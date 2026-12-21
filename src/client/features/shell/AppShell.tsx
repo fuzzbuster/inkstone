@@ -145,7 +145,7 @@ function MobileShell() {
         { id: 'preview' as const, icon: <Eye size={19}/>, label: t('mobile.view') },
         { id: 'account' as const, icon: <UserRound size={19}/>, label: t('mobile.account') },
     ];
-    return (<div className="relative flex h-full min-h-0 w-full flex-col overflow-hidden bg-[var(--bg-base)] pt-[env(safe-area-inset-top)]">
+    return (<div className="app-viewport-fixed fixed flex min-h-0 flex-col overflow-hidden bg-[var(--bg-base)] pt-[env(safe-area-inset-top)]">
       <div className="relative min-h-0 flex-1">
         <div aria-hidden={pane !== 'account'} inert={pane !== 'account'} data-active={pane === 'account' || undefined} className="mobile-pane-layer absolute inset-0">
           {pane === 'account' && <MobileAccount />}
@@ -158,7 +158,7 @@ function MobileShell() {
         </div>
       </div>
 
-      <nav aria-label={t("shell.mobile_navigation")} className="mobile-bottom-nav flex h-[calc(64px+env(safe-area-inset-bottom))] shrink-0 items-stretch justify-around border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] pb-[env(safe-area-inset-bottom)]">
+      <nav aria-label={t("shell.mobile_navigation")} className="mobile-bottom-nav flex shrink-0 items-stretch justify-around border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]">
         {tabs.map((tab) => (<button key={tab.id} type="button" disabled={!activeNoteId && (tab.id === 'editor' || tab.id === 'preview')} aria-current={pane === tab.id ? 'page' : undefined} onClick={() => setPane(tab.id)} className={cn('flex min-w-0 flex-1 items-center justify-center text-[12px] transition-colors disabled:opacity-40', pane === tab.id ? 'text-[var(--accent)]' : 'text-[var(--text-tertiary)]')}>
             <span className="mobile-tab-content">{tab.icon}<span>{tab.label}</span></span>
           </button>))}

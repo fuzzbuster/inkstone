@@ -41,6 +41,7 @@ export function installViewportSizing(): () => void {
     root.style.setProperty('--app-viewport-width', `${viewport.width}px`)
     root.style.setProperty('--app-viewport-top', `${viewport.top}px`)
     root.style.setProperty('--app-viewport-left', `${viewport.left}px`)
+    root.style.setProperty('--app-viewport-occluded-height', `${Math.max(0, window.innerHeight - viewport.height)}px`)
   }
 
   const scheduleSync = () => {

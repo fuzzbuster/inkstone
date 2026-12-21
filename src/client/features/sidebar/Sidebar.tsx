@@ -766,8 +766,10 @@ function TagRow({ tag, active, renaming, onOpen, onStartRename, onFinishRename, 
       {renaming ? (<input aria-label={t("tags.rename")} autoFocus defaultValue={tag.name} onFocus={() => {
             finishedRef.current = false;
         }} onBlur={(event) => finishRename(event.currentTarget.value)} onKeyDown={(event) => {
-            if (event.key === 'Enter')
+            if (event.key === 'Enter') {
+                event.preventDefault();
                 finishRename(event.currentTarget.value);
+            }
             if (event.key === 'Escape') {
                 finishedRef.current = true;
                 onCancelRename();

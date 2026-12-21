@@ -73,9 +73,18 @@ Existing databases are upgraded automatically through versioned, idempotent migr
 
 ## Save external images
 
-Set the Worker variable `EXTERNAL_IMAGE_IMPORT_ENABLED` to `true` on the deployed Cloudflare Worker. Keep it unset in local workerd, where Cloudflare's outbound IP protections are unavailable. The Worker needs an R2 or KV attachment binding.
+Add the secret `EXTERNAL_IMAGE_IMPORT_ENABLED` with the value `true` to the deployed Cloudflare Worker. Keep it unset in local workerd, where Cloudflare's outbound IP protections are unavailable. The Worker needs an R2 or KV attachment binding.
 
 Open a note and choose **More actions → Save external images locally**. Inkstone imports up to 12 HTTPS image addresses per action. It stores successful downloads as private attachments and leaves other addresses intact. Export the note as Markdown to download a ZIP with its attachments.
+
+## Use a self-hosted image host
+
+1. Enable the API in a Lsky Pro 2 installation and create an API token for the account that will own uploaded images.
+2. Set the Worker secret `LSKY_PRO_UPLOAD_URL` to the public HTTPS upload endpoint, such as `https://images.example.com/api/v1/upload`.
+3. Store the API token as a Worker secret named `LSKY_PRO_TOKEN`. In the Cloudflare dashboard, choose the secret type. With Wrangler, run `npx wrangler secret put LSKY_PRO_TOKEN` using your deployment's configuration.
+4. Open a note in editing mode and select **More actions → Upload a public image**. Confirm the visibility and choose an image.
+
+The upload stores the image in Lsky Pro and adds its public HTTPS link to the note. Anyone with the image link can open it. Manage these files in Lsky Pro. Inkstone exports and backups retain their URLs. The regular attachment picker, paste, and drag and drop continue to use private R2 or KV attachments.
 
 ## Exports and backups
 

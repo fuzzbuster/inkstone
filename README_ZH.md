@@ -64,9 +64,18 @@ Inkstone 是运行在 Cloudflare Workers 上的浏览器笔记本。笔记始终
 
 ## 保存外链图片
 
-在已部署的 Cloudflare Worker 上把变量 `EXTERNAL_IMAGE_IMPORT_ENABLED` 设为 `true`。本地 workerd 没有 Cloudflare 的出站 IP 防护，请保持该变量未设置。Worker 需要绑定 R2 或 KV 附件存储。
+在已部署的 Cloudflare Worker 上添加密钥 `EXTERNAL_IMAGE_IMPORT_ENABLED`，值填 `true`。本地 workerd 没有 Cloudflare 的出站 IP 防护，请保持该变量未设置。Worker 需要绑定 R2 或 KV 附件存储。
 
 打开笔记，选择 **更多操作 → 将外链图片保存为附件**。每次处理最多 12 个 HTTPS 图片地址，下载成功的图片保存为私有附件，其余地址保持原样。导出为 Markdown 时，附件会包含在 ZIP 中。
+
+## 使用自建图床
+
+1. 在兰空图床 Lsky Pro 2 中启用 API，为存放图片的账号创建 API 令牌。
+2. 将 Worker 密钥 `LSKY_PRO_UPLOAD_URL` 设为公开的 HTTPS 上传接口，例如 `https://images.example.com/api/v1/upload`。
+3. 将令牌保存为名为 `LSKY_PRO_TOKEN` 的 Worker 密钥。在 Cloudflare 控制台选择密钥类型，也可以用部署配置运行 `npx wrangler secret put LSKY_PRO_TOKEN`。
+4. 打开笔记的编辑模式，选择 **更多操作 → 上传公开图片**。确认可见性后选择图片。
+
+图片保存在兰空图床，笔记插入其 HTTPS 链接。知道链接的人都能打开图片。需要删除图片时，在兰空图床管理。Inkstone 的导出与备份保留这些 URL。普通附件选择、粘贴和拖放继续使用 R2 或 KV 私有附件。
 
 ## 导出与备份
 

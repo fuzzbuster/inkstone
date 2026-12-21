@@ -417,6 +417,14 @@ export const api = {
       if (noteId) form.append('noteId', noteId)
       return request<Attachment>('/api/files', { method: 'POST', formData: form })
     },
+    uploadHostedImage: (file: File, noteId: string) => {
+      const form = new FormData()
+      form.append('file', file)
+      form.append('noteId', noteId)
+      return request<Pick<Attachment, 'url' | 'filename' | 'mime'>>('/api/files/hosted-image', {
+        method: 'POST', formData: form, timeoutMs: 45_000,
+      })
+    },
     localizeImage: (url: string, noteId: string) =>
       request<Attachment>('/api/files/localize-image', { method: 'POST', body: { url, noteId }, timeoutMs: 20_000 }),
     remove: (id: string) => request<{ ok: true }>(`/api/files/${id}`, { method: 'DELETE' }),

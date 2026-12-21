@@ -9,6 +9,7 @@ import {
 } from '../attachments/backend'
 import { drainAttachmentCleanup } from '../attachments/cleanup'
 import { downloadExternalImage, externalImageImportEnabled } from '../attachments/external-image'
+import { imageHostConfig, uploadHostedImage } from '../attachments/image-host'
 import { collectAttachmentReferences } from '../attachments/references'
 import {
   attachmentCleanupTarget,
@@ -148,31 +149,32 @@ function uploadResult(stored: PersistedAttachment): Attachment {
   return { id, noteId, filename, mime, size, width, height, url: `/api/files/${id}`, createdAt }
 }
 
+async function readAttachmentUpload(req: Parameters<typeof readFormDataWithinLimit>[0]): Promise<{
+  file: File
+  noteId: string | null
+}> {
+  const form = await readFormDataWithinLimit(req, FORM_BODY_LIMITS.attachment)
+  const file = form.get('file')
+  if (!(file instanceof File)) throw ApiError.badRequest('Missing file field')
+  if (file.size > LIMITS.attachmentMaxBytes) throw ApiError.tooLarge('The file exceeds the 25 MB limit')
+  const rawNoteId = form.get('noteId')
+  const noteId = typeof rawNoteId === 'string' && rawNoteId ? rawNoteId.slice(0, 128) : null
+  return { file, noteId }
+}
+
 filesRoutes.post('/', requireAuth, async (c) => {
   const userId = c.get('userId')
   await throttleAttachmentUpload(c.env.DB, userId)
 
-  const form = await readFormDataWithinLimit(c.req, FORM_BODY_LIMITS.attachment)
-
-  const file = form.get('file')
-  if (!(file instanceof File)) throw ApiError.badRequest('Missing file field')
-
-  if (file.size > LIMITS.attachmentMaxBytes) {
-    throw ApiError.tooLarge('The file exceeds the 25 MB limit')
-  }
-
-  const bytes = new Uint8Array(await file.arrayBuffer())
-  const id = newId()
-  const rawNoteId = form.get('noteId')
-  const noteId = typeof rawNoteId === 'string' && rawNoteId ? rawNoteId.slice(0, 128) : null
+  const { file, noteId } = await readAttachmentUpload(c.req)
   if (noteId) await assertNoteOwned(c.env.DB, userId, noteId)
   const stored = await persistAttachmentWithinQuota(c.env, {
-    id,
+    id: newId(),
     userId,
     noteId,
     filename: file.name || 'file',
     reportedMime: file.type,
-    bytes,
+    bytes: new Uint8Array(await file.arrayBuffer()),
     createdAt: Date.now(),
   })
 
@@ -202,6 +204,17 @@ filesRoutes.post('/localize-image', requireAuth, async (c) => {
   return c.json(uploadResult(stored), 201)
 })
 
+filesRoutes.post('/hosted-image', requireAuth, async (c) => {
+  const host = imageHostConfig(c.env)
+  if (!host) throw new ApiError(503, 'image_host_unavailable', 'The public image host is not configured')
+
+  const userId = c.get('userId')
+  await throttleAttachmentUpload(c.env.DB, userId)
+  const { file, noteId } = await readAttachmentUpload(c.req)
+  if (!noteId) throw ApiError.badRequest('The associated note does not exist')
+  await assertNoteOwned(c.env.DB, userId, noteId)
+  return c.json(await uploadHostedImage(host, file), 201)
+})
 
 filesRoutes.get('/:id', async (c) => {
   const id = c.req.param('id')

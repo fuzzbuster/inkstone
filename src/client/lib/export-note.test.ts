@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { readZip } from '@shared/zip'
 import { exportNoteAsMarkdown } from './export-note'

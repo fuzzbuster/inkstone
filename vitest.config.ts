@@ -3,6 +3,8 @@ import { defineConfig } from 'vitest/config'
 
 const resolve = (path: string) => fileURLToPath(new URL(path, import.meta.url))
 const nodeTests = [
+  'src/client/lib/export-note.test.ts',
+  'src/worker/attachments/external-image.test.ts',
   'src/worker/lib/request.test.ts',
   'src/client/demo/backend.test.ts',
   'src/worker/lib/obsidian-import.test.ts',
@@ -10,6 +12,7 @@ const nodeTests = [
   'tests/auth-password.test.ts',
   'tests/backup-retention.test.ts',
   'tests/export-lease.test.ts',
+  'tests/image-attachment-routes.test.ts',
   'tests/note-content-limit.test.ts',
   'tests/oauth-request.test.ts',
 ]

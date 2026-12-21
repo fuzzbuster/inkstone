@@ -2,6 +2,7 @@ import { APP_VERSION, mergeSettings } from '@shared/constants'
 import type { PublicUser, SessionInfo, SiteInfo } from '@shared/types'
 import { selectAttachmentStorage } from '../attachments/backend'
 import { externalImageImportEnabled } from '../attachments/external-image'
+import { imageHostConfig } from '../attachments/image-host'
 import type { Env, Variables } from '../env'
 import { rowToUser, USER_COLUMNS } from '../middleware/auth'
 import { getAllowRegistration } from './instance-settings'
@@ -17,6 +18,7 @@ export async function buildSiteInfo(env: Env): Promise<SiteInfo> {
     attachmentStorage: selectAttachmentStorage(env),
     realtimeEnabled: Boolean(env.SYNC_HUB),
     externalImageImportEnabled: externalImageImportEnabled(env),
+    imageHostEnabled: imageHostConfig(env) !== null,
     version: APP_VERSION,
   }
 }

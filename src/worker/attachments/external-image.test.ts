@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { afterEach, expect, it, vi } from 'vitest'
 import { LIMITS } from '@shared/constants'
 import { downloadExternalImage, parsePublicHttpsUrl } from './external-image'

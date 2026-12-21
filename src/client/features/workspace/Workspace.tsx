@@ -1,7 +1,7 @@
 import { APP_SHORTCUTS } from '../../lib/shortcuts';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import type { EditorView } from '@codemirror/view';
-import { ArrowLeft, Columns2, Download, Eye, FileCode, FileDown, FileText, FolderClosed, HardDriveDownload, Hash, History, Link as LinkIcon, ListTree, MoreHorizontal, PanelRightClose, Pencil, Plus, Share2, Star, X, } from 'lucide-react';
+import { ArrowLeft, Columns2, Download, Eye, FileCode, FileDown, FileText, FolderClosed, HardDriveDownload, Hash, History, Link as LinkIcon, ListTree, MoreHorizontal, PanelRightClose, Pencil, Plus, Share2, Star, Upload, X, } from 'lucide-react';
 import { cn } from '../../lib/cn';
 import { api } from '../../lib/api';
 import { readingMinutes } from '@shared/markdown-utils';
@@ -11,7 +11,7 @@ import { fullTime } from '../../lib/time';
 import { useBreakpoint, useRelativeTime } from '../../lib/hooks';
 import { prettyCombo } from '../../lib/hotkeys';
 import { Button, IconButton } from '../../components/primitives';
-import { Drawer, Menu, Tooltip, type MenuItem } from '../../components/overlay';
+import { Drawer, Menu, Tooltip, confirm, type MenuItem } from '../../components/overlay';
 import { Segmented } from '../../components/form';
 import { EditorSkeleton, Empty } from '../../components/feedback';
 import { DeferredCodeEditor } from '../../editor/CodeEditor';
@@ -61,6 +61,7 @@ export function Workspace({ onMobileBack, pane = 'active', grouped = false, }: {
     const settings = useSession((s) => s.settings);
     const userId = useSession((s) => s.user?.id);
     const canLocalizeImages = useSession((s) => s.site?.externalImageImportEnabled === true);
+    const canUploadHostedImage = useSession((s) => s.site?.imageHostEnabled === true);
     const updateSettings = useSession((s) => s.updateSettings);
     const editContent = useNotes((s) => s.editContent);
     const editTitle = useNotes((s) => s.editTitle);
@@ -87,6 +88,7 @@ export function Workspace({ onMobileBack, pane = 'active', grouped = false, }: {
     const previewScrollerRef = useRef<HTMLDivElement>(null);
     const imageInputRef = useRef<HTMLInputElement>(null);
     const attachmentInputRef = useRef<HTMLInputElement>(null);
+    const hostedImageInputRef = useRef<HTMLInputElement>(null);
     const titleInputRef = useRef<HTMLInputElement>(null);
     const moreButtonRef = useRef<HTMLButtonElement>(null);
     const exportMenuRef = useRef<HTMLButtonElement>(null);
@@ -224,10 +226,12 @@ export function Workspace({ onMobileBack, pane = 'active', grouped = false, }: {
         tags: () => tags.map((t) => ({ name: t.name, count: t.count })),
     }), [notes, tags, note?.id]);
     const handlers = useMemo(() => ({
-        uploadFile: async (file: File) => {
+        uploadFile: async (file: File, publicUpload?: { noteId: string }) => {
             try {
                 const optimized = await optimizeImageFile(file);
-                const uploaded = await api.files.upload(optimized, note?.id);
+                const uploaded = publicUpload
+                    ? await api.files.uploadHostedImage(optimized, publicUpload.noteId)
+                    : await api.files.upload(optimized, note?.id);
                 return {
                     url: uploaded.url,
                     filename: uploaded.filename,
@@ -416,13 +420,32 @@ export function Workspace({ onMobileBack, pane = 'active', grouped = false, }: {
             setLocalizingImages(false);
         }
     };
-    const imageItems: MenuItem[] = canLocalizeImages && !standalone && !note.deletedAt ? [{
-        id: 'localize-images',
-        label: t(localizingImages ? 'workspace.localizing_images' : 'workspace.localize_images'),
-        icon: <HardDriveDownload size={13}/>,
-        disabled: localizingImages,
-        onSelect: () => void localizeImages(),
-    }] : [];
+    const pickHostedImage = async () => {
+        const input = hostedImageInputRef.current;
+        const approved = await confirm({
+            title: t('workspace.upload_public_image'),
+            description: t('workspace.public_image_visibility'),
+            confirmLabel: t('workspace.choose_public_image'),
+        });
+        if (approved && input === hostedImageInputRef.current)
+            input?.click();
+    };
+    const imageItems: MenuItem[] = !standalone && !note.deletedAt ? [
+        ...(canLocalizeImages ? [{
+            id: 'localize-images',
+            label: t(localizingImages ? 'workspace.localizing_images' : 'workspace.localize_images'),
+            icon: <HardDriveDownload size={13}/>,
+            disabled: localizingImages,
+            onSelect: () => void localizeImages(),
+        }] : []),
+        ...(canUploadHostedImage && showEditor ? [{
+            id: 'hosted-image',
+            label: t('workspace.upload_public_image'),
+            icon: <Upload size={13}/>,
+            disabled: !view,
+            onSelect: () => void pickHostedImage(),
+        }] : []),
+    ] : [];
     const mobileItems: MenuItem[] = [
         ...imageItems,
         ...(isMobile ? [
@@ -671,6 +694,12 @@ export function Workspace({ onMobileBack, pane = 'active', grouped = false, }: {
 
       <input ref={imageInputRef} type="file" accept="image/*" multiple hidden onChange={insertPickedFiles}/>
       {showMobileAttachmentPicker && <input ref={attachmentInputRef} type="file" multiple hidden onChange={insertPickedFiles}/>}
+      {canUploadHostedImage && <input key={note.id} ref={hostedImageInputRef} type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/avif" hidden onChange={(event) => {
+            const file = event.currentTarget.files?.[0];
+            event.currentTarget.value = '';
+            if (view && file)
+                void insertFiles(view, [file], { ...handlers, uploadFile: (selected) => handlers.uploadFile(selected, { noteId: note.id }) });
+        }}/>}
     </div>);
 }
 function StandaloneDrawingEditor({ noteId, title, content, userId, onClose }: {

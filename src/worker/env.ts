@@ -25,6 +25,10 @@ export interface Env {
 
   EXTERNAL_IMAGE_IMPORT_ENABLED?: string
 
+  LSKY_PRO_UPLOAD_URL?: string
+
+  LSKY_PRO_TOKEN?: string
+
   /** Workers AI binding for semantic search; optional so AI search degrades gracefully. */
   AI?: {
     run: <T = unknown>(model: string, inputs: unknown) => Promise<T>

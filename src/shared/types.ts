@@ -30,6 +30,7 @@ export interface SiteInfo {
   realtimeEnabled: boolean
 
   externalImageImportEnabled?: boolean
+  imageHostEnabled?: boolean
   version: string
 }
 
@@ -598,6 +599,7 @@ export type ApiErrorCode =
   | 'storage_unavailable'
   | 'unsupported_media_type'
   | 'external_image_unavailable'
+  | 'image_host_unavailable'
   | 'internal'
   | 'invalid_username'
   | 'invalid_profile_name'

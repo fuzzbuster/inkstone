@@ -102,6 +102,24 @@ describe('folder drag feedback', () => {
 });
 
 describe('explorer and collection navigation', () => {
+    it('keeps the new subfolder name focused after closing the parent menu', async () => {
+        const child = { ...folder, id: 'child', parentId: folder.id, name: 'New folder' };
+        useUi.setState({ expandedFolders: [folder.id] });
+        useNotes.setState({ createFolder: () => {
+            useNotes.setState({ folders: [folder, child] });
+            return child.id;
+        } });
+        await act(() => root.render(createElement(Sidebar)));
+        const parent = container.querySelector('[data-folder-drop-target]')!;
+        const trigger = button(parent, t('common.more_actions'));
+        trigger.focus();
+        await click(trigger);
+        await click(button(document.querySelector('[role="menu"]')!, t('sidebar.new_subfolder')));
+        const name = container.querySelector<HTMLInputElement>(`input[aria-label="${t('sidebar.rename')}"]`);
+        expect(name).not.toBeNull();
+        expect(document.activeElement).toBe(name);
+    });
+
     it('computes folder paths only for an open picker and preserves nested labels and exclusion', async () => {
         const readName = vi.fn(() => folder.name);
         const parent = { ...folder, get name() { return readName(); } };

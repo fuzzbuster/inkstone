@@ -26,6 +26,39 @@ beforeAll(async () => {
 })
 afterAll(() => runtime.dispose())
 
+it('lets a second request initialize the database while the first request is suspended', async () => {
+  const firstRead = Promise.withResolvers<void>()
+  let reads = 0
+  const db = {
+    prepare(sql: string) {
+      const statement = env.DB.prepare(sql)
+      if (++reads !== 1) return statement
+      return {
+        bind(key: string) {
+          return {
+            async first() {
+              await firstRead.promise
+              return statement.bind(key).first()
+            },
+          }
+        },
+      }
+    },
+  } as unknown as D1Database
+  const bindings = { ...env, DB: db }
+  const first = initializeDatabase(bindings)
+  const second = initializeDatabase(bindings)
+  try {
+    expect(reads).toBe(2)
+    await expect(second).resolves.toEqual({ ftsEnabled: true })
+    await expect(initializeDatabase(bindings)).resolves.toEqual({ ftsEnabled: true })
+    expect(reads).toBe(2)
+  } finally {
+    firstRead.resolve()
+    await Promise.all([first, second])
+  }
+})
+
 async function createNote(
   id: string,
   userId: string,

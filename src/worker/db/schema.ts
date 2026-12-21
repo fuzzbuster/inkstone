@@ -673,18 +673,15 @@ const REQUIRED_INDEXES = [
 ] as const
 
 
-const initializationCache = new WeakMap<D1Database, Promise<DatabaseState>>()
+const initializedDatabases = new WeakMap<D1Database, DatabaseState>()
 
-export function initializeDatabase(env: Env): Promise<DatabaseState> {
-  const existing = initializationCache.get(env.DB)
+export async function initializeDatabase(env: Env): Promise<DatabaseState> {
+  const existing = initializedDatabases.get(env.DB)
   if (existing) return existing
 
-  const pending = createSchema(env.DB).catch((error) => {
-    initializationCache.delete(env.DB)
-    throw error
-  })
-  initializationCache.set(env.DB, pending)
-  return pending
+  const state = await createSchema(env.DB)
+  initializedDatabases.set(env.DB, state)
+  return state
 }
 
 async function createSchema(db: D1Database): Promise<DatabaseState> {

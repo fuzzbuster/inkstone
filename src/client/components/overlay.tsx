@@ -317,8 +317,10 @@ export function Menu({ anchor, open, onClose, items, align = 'start', width = 20
         if (!open)
             return;
         const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        const menu = menuRef.current;
         return () => {
-            if (previousFocus?.isConnected)
+            const active = document.activeElement;
+            if (previousFocus?.isConnected && (active === document.body || menu?.contains(active)))
                 previousFocus.focus({ preventScroll: true });
         };
     }, [open]);

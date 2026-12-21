@@ -23,7 +23,7 @@ import {
   readAttachmentObjectStream,
 } from '../attachments/backend'
 import { attachmentObjectKey } from '../attachments/keys'
-import { hydrateNoteBody, readNoteBody } from '../db/note-bodies'
+import { hydrateNoteBody, noteBodyAttachmentIds, readNoteBody } from '../db/note-bodies'
 import { NOTE_COLUMNS_FULL, toFolder, toNote, toNoteSummary, toTag, type FolderRow, type NoteRow, type TagRow } from '../db/rows'
 import type { Env } from '../env'
 import { sha256Hex } from '../lib/encoding'
@@ -101,7 +101,7 @@ export async function buildSnapshot(env: Env, userId: string): Promise<Snapshot>
 
     const pageAttachmentIds = new Set<string>()
     for (const row of page.results) {
-      for (const id of extractAttachmentIds(row.content)) pageAttachmentIds.add(id)
+      for (const id of noteBodyAttachmentIds(row)) pageAttachmentIds.add(id)
     }
     await loadReferencedAttachments(env.DB, userId, pageAttachmentIds, attachmentsById)
 

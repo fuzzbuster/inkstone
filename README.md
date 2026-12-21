@@ -83,6 +83,8 @@ bucket_name = "inkstone-note-bodies"
 
 Add `NOTE_BODY_BACKEND = "r2"` under the existing `[vars]` section. New and edited bodies use the bucket immediately. The scheduled maintenance task migrates existing bodies in batches. During the migration, the application reads each row from its current location. D1 still holds metadata, search indexes, and version history. Either attachment configuration works with this option.
 
+Backups, exports, and fallback full-body search may read many R2 objects in one request. These reads count toward the Worker's subrequest budget.
+
 To move back, set `NOTE_BODY_BACKEND = "d1"` and keep the R2 binding during migration. Check `SELECT COUNT(*) FROM notes WHERE content_key IS NOT NULL` in D1. Once the result is zero, the next deployment can omit the binding. Take a current Inkstone export before switching and keep the bucket private. Older application builds need the bodies back in D1 before they can read them.
 
 Use `npm run dev:body-r2` to try this configuration with local Workerd storage.

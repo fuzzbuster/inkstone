@@ -74,6 +74,8 @@ bucket_name = "inkstone-note-bodies"
 
 在现有的 `[vars]` 下添加 `NOTE_BODY_BACKEND = "r2"`。新建和编辑的正文立即写入 R2，已有正文由定时任务分批迁移。迁移期间每篇笔记按当前所在位置读取。元数据、搜索索引和版本历史保存在 D1。附件选用 R2 或 KV 均可。
 
+备份、导出和全文搜索的回退路径可能在一次请求中读取多个 R2 对象，这些读取计入 Worker 的子请求配额。
+
 如需切回，将 `NOTE_BODY_BACKEND` 设为 `"d1"`，迁移期间保留 R2 绑定。在 D1 执行 `SELECT COUNT(*) FROM notes WHERE content_key IS NOT NULL`，确认结果为 0 后，下次部署即可移除绑定。切换前导出一份最新备份，正文桶请设为私有。回退到旧版应用前也需先把正文迁回 D1。
 
 本地可通过 `npm run dev:body-r2` 使用 Workerd 验证。

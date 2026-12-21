@@ -46,6 +46,8 @@ export const CLIENT_ID =
     ? crypto.randomUUID()
     : Math.random().toString(36).slice(2)
 
+let attachmentUploadQueue: Promise<unknown> = Promise.resolve()
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -415,7 +417,9 @@ export const api = {
       const form = new FormData()
       form.append('file', file)
       if (noteId) form.append('noteId', noteId)
-      return request<Attachment>('/api/files', { method: 'POST', formData: form })
+      const upload = attachmentUploadQueue.then(() => request<Attachment>('/api/files', { method: 'POST', formData: form }))
+      attachmentUploadQueue = upload.catch(() => undefined)
+      return upload
     },
     uploadHostedImage: (file: File, noteId: string) => {
       const form = new FormData()

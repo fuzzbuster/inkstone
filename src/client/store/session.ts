@@ -27,6 +27,8 @@ interface SessionState {
 
 type DeepPartial<T> = { [K in keyof T]?: T[K] extends object ? Partial<T[K]> : T[K] }
 
+const SETTINGS_RECOVERY_KEY = 'inkstone:pending-settings'
+
 let saveTimer: number | undefined
 let pendingSettingsPatch: DeepPartial<UserSettings> | null = null
 let inFlightSettingsPatch: DeepPartial<UserSettings> | null = null
@@ -37,6 +39,7 @@ let settingsEpoch = 0
 let settingsSaveToken = 0
 let settingsSaveCompletion: Promise<void> = Promise.resolve()
 let settingsUserId: string | null = null
+let settingsSessionConfirmed = false
 let settingsRequestSequence = 0
 let sessionRequestSequence = 0
 let logoutPromise: Promise<void> | null = null
@@ -58,14 +61,14 @@ export const useSession = create<SessionState>((set, get) => ({
       if (sequence !== sessionRequestSequence) return
       await persistSession(info)
       if (sequence !== sessionRequestSequence) return
-      adopt(info, set)
+      adopt(info, set, get)
     } catch (err) {
       if (sequence !== sessionRequestSequence) return
       if (err instanceof ApiError && err.isOffline) {
         const cached = await localDb.loadSession()
         if (sequence !== sessionRequestSequence) return
         if (cached?.user) {
-          adopt(cached, set)
+          adopt(cached, set, get, 'cache')
           return
         }
       }
@@ -84,7 +87,7 @@ export const useSession = create<SessionState>((set, get) => ({
     const info = result
     await persistSession(info)
     if (sequence !== sessionRequestSequence) return null
-    adopt(info, set)
+    adopt(info, set, get)
     return null
   },
 
@@ -94,7 +97,7 @@ export const useSession = create<SessionState>((set, get) => ({
     if (sequence !== sessionRequestSequence) return
     await persistSession(info)
     if (sequence !== sessionRequestSequence) return
-    adopt(info, set)
+    adopt(info, set, get)
     if (info.recoveryCodeUsed) {
       useUi.getState().toast({
         title: t('auth.recovery_code_used'),
@@ -112,7 +115,7 @@ export const useSession = create<SessionState>((set, get) => ({
     if (sequence !== sessionRequestSequence) return
     await persistSession(info)
     if (sequence !== sessionRequestSequence) return
-    adopt(info, set)
+    adopt(info, set, get)
   },
 
 
@@ -122,7 +125,7 @@ export const useSession = create<SessionState>((set, get) => ({
     if (sequence !== sessionRequestSequence) return
     await persistSession(info)
     if (sequence !== sessionRequestSequence) return
-    adopt(info, set)
+    adopt(info, set, get)
   },
 
   async refreshSettings() {
@@ -243,6 +246,7 @@ export const useSession = create<SessionState>((set, get) => ({
       sessionCacheEpoch++
       const pendingSessionCache = sessionCacheTask
       resetSettingsPersistence(null)
+      persistSettingsRecovery()
       await pendingSessionCache.catch(() => {})
       await localDb.clear()
       set({ status: 'anonymous', user: null, settings: DEFAULT_SETTINGS })
@@ -258,23 +262,26 @@ export const useSession = create<SessionState>((set, get) => ({
 
   updateSettings(patch, options) {
     const next = mergeSettingsPatch(get().settings, patch)
+    pendingSettingsPatch = mergeSettingsPatches(pendingSettingsPatch, patch)
+    pendingSettingsShouldNotify ||= !options?.silent
+    if (settingsUserId) persistSettingsRecovery()
+    scheduleSettingsSave(set, get)
     set({ settings: next })
     syncAppearanceToDom(next)
     cacheCurrentSession(get())
-    pendingSettingsPatch = mergeSettingsPatches(pendingSettingsPatch, patch)
-    pendingSettingsShouldNotify ||= !options?.silent
-
-
-    window.clearTimeout(saveTimer)
-    saveTimer = window.setTimeout(() => void flushSettingsPatch(set, get), 420)
   },
 }))
 
 type SessionSetter = (partial: Partial<SessionState>) => void
 
+function scheduleSettingsSave(set: SessionSetter, get: () => SessionState): void {
+  window.clearTimeout(saveTimer)
+  saveTimer = window.setTimeout(() => void flushSettingsPatch(set, get), 420)
+}
+
 async function flushSettingsPatch(set: SessionSetter, get: () => SessionState): Promise<void> {
   saveTimer = undefined
-  if (settingsSaveInFlight || !pendingSettingsPatch) return
+  if (!settingsUserId || settingsSaveInFlight || !pendingSettingsPatch) return
 
   const outgoing = pendingSettingsPatch
   const shouldNotify = pendingSettingsShouldNotify
@@ -291,6 +298,15 @@ async function flushSettingsPatch(set: SessionSetter, get: () => SessionState): 
   const token = ++settingsSaveToken
   const responseSequence = ++settingsRequestSequence
   try {
+    if (!settingsSessionConfirmed) {
+      await get().refresh()
+      if (epoch !== settingsEpoch || token !== settingsSaveToken) return
+      if (!settingsSessionConfirmed) {
+        pendingSettingsPatch = mergeSettingsPatches(outgoing, pendingSettingsPatch)
+        pendingSettingsShouldNotify ||= shouldNotify
+        return
+      }
+    }
     const saved = await api.settings.save(outgoing as Partial<UserSettings>)
     if (epoch !== settingsEpoch || token !== settingsSaveToken) return
     settingsRetryDelay = 1_500
@@ -305,6 +321,7 @@ async function flushSettingsPatch(set: SessionSetter, get: () => SessionState): 
   } catch (err) {
     if (epoch !== settingsEpoch || token !== settingsSaveToken) return
 
+    if (err instanceof ApiError && err.isOffline) settingsSessionConfirmed = false
     pendingSettingsPatch = mergeSettingsPatches(outgoing, pendingSettingsPatch)
     if (shouldNotify) {
       useUi.getState().toast({
@@ -323,6 +340,7 @@ async function flushSettingsPatch(set: SessionSetter, get: () => SessionState): 
     if (epoch === settingsEpoch && token === settingsSaveToken) {
       inFlightSettingsPatch = null
       settingsSaveInFlight = false
+      persistSettingsRecovery()
       if (pendingSettingsPatch && saveTimer === undefined) {
         saveTimer = window.setTimeout(() => void flushSettingsPatch(set, get), 0)
       }
@@ -341,6 +359,7 @@ function resetSettingsPersistence(userId: string | null): void {
   settingsSaveCompletion = Promise.resolve()
   settingsRetryDelay = 1_500
   settingsUserId = userId
+  settingsSessionConfirmed = false
   settingsEpoch++
   settingsSaveToken++
   settingsRequestSequence++
@@ -348,6 +367,32 @@ function resetSettingsPersistence(userId: string | null): void {
 
 function outstandingSettingsPatch(): DeepPartial<UserSettings> | null {
   return mergeSettingsPatches(inFlightSettingsPatch, pendingSettingsPatch)
+}
+
+function persistSettingsRecovery(): void {
+  try {
+    const patch = outstandingSettingsPatch()
+    if (settingsUserId && patch) {
+      sessionStorage.setItem(SETTINGS_RECOVERY_KEY, JSON.stringify({ userId: settingsUserId, patch }))
+    } else {
+      sessionStorage.removeItem(SETTINGS_RECOVERY_KEY)
+    }
+  } catch {
+  }
+}
+
+function readSettingsRecovery(userId: string): DeepPartial<UserSettings> | null {
+  try {
+    const entry: unknown = JSON.parse(sessionStorage.getItem(SETTINGS_RECOVERY_KEY) ?? 'null')
+    if (entry && typeof entry === 'object') {
+      const { userId: owner, patch } = entry as Record<string, unknown>
+      if (owner === userId && patch && typeof patch === 'object' && !Array.isArray(patch)) {
+        return patch as DeepPartial<UserSettings>
+      }
+    }
+  } catch {
+  }
+  return null
 }
 
 function mergeSettingsPatches(
@@ -375,9 +420,15 @@ function mergeSettingsPatches(
   }
 }
 
-function adopt(info: SessionInfo, set: (partial: Partial<SessionState>) => void): void {
+function adopt(info: SessionInfo, set: SessionSetter, get: () => SessionState, source: 'remote' | 'cache' = 'remote'): void {
   const nextUserId = info.user?.id ?? null
-  if (settingsUserId !== nextUserId) resetSettingsPersistence(nextUserId)
+  if (!nextUserId || settingsUserId !== nextUserId) {
+    resetSettingsPersistence(nextUserId)
+    pendingSettingsPatch = nextUserId ? readSettingsRecovery(nextUserId) : null
+    if (pendingSettingsPatch) scheduleSettingsSave(set, get)
+    else persistSettingsRecovery()
+  }
+  settingsSessionConfirmed = source === 'remote'
   const remote = mergeSettings(info.settings ?? {})
   const localPatch = outstandingSettingsPatch()
   const settings = localPatch ? mergeSettingsPatch(remote, localPatch) : remote

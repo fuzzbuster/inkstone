@@ -1,23 +1,30 @@
 import { LIMITS } from '@shared/constants'
 import { segmentCJK } from '@shared/markdown-utils'
 import { truncateText } from '@shared/text-utils'
+import type { Env } from '../env'
 import { selectQueueUsersRoundRobin } from './metadata'
+import { readNoteBody } from './note-bodies'
+
+type FtsEnvironment = Pick<Env, 'DB' | 'NOTE_BODIES'>
 
 interface IndexableNote {
   id: string
   title: string
   content: string
+  content_key: string | null
   rev: number
   content_hash: string
   updated_at: number
 }
 
 const FTS_DRAIN_CURSOR_META_KEY = 'fts-index-drain-user-v1'
+const FTS_BODY_READ_CONCURRENCY = 5
 
 export const FTS_NOTE_MATCH_SQL = `notes_fts MATCH ('note_id : "' || replace(?1, '"', '""') || '"')`
 
 
-export async function rebuildFtsIndex(db: D1Database, userId: string): Promise<number> {
+export async function rebuildFtsIndex(env: FtsEnvironment, userId: string): Promise<number> {
+  const db = env.DB
   const boundary = await db
     .prepare(`SELECT MAX(id) AS id FROM notes WHERE user_id = ?1 AND deleted_at IS NULL`)
     .bind(userId)
@@ -33,7 +40,7 @@ export async function rebuildFtsIndex(db: D1Database, userId: string): Promise<n
   while (cursor < lastId) {
     const { results } = await db
       .prepare(
-        `SELECT id, title, content, rev, content_hash, updated_at FROM notes
+        `SELECT id, title, content, content_key, rev, content_hash, updated_at FROM notes
           WHERE user_id = ?1 AND deleted_at IS NULL AND id > ?2 AND id <= ?3
           ORDER BY id ASC LIMIT 25`,
       )
@@ -42,7 +49,7 @@ export async function rebuildFtsIndex(db: D1Database, userId: string): Promise<n
     if (!results.length) break
 
     const statements: D1PreparedStatement[] = []
-    for (const row of results) {
+    for (const row of await readIndexableBodies(env, results)) {
       const guard = `EXISTS (SELECT 1 FROM notes WHERE id = ?1 AND user_id = ?2
         AND deleted_at IS NULL AND rev = ?3 AND content_hash = ?4
         AND title = ?5 AND updated_at = ?6)`
@@ -62,7 +69,7 @@ export async function rebuildFtsIndex(db: D1Database, userId: string): Promise<n
             row.id,
             userId,
             segmentCJK(row.title),
-            segmentCJK(truncateText(row.content, LIMITS.ftsContentChars)),
+            segmentCJK(row.content),
             row.id,
             userId,
             row.rev,
@@ -74,7 +81,7 @@ export async function rebuildFtsIndex(db: D1Database, userId: string): Promise<n
     }
     const batch = await db.batch(statements)
     for (let index = 1; index < batch.length; index += 2) {
-      indexed += batch[index]?.meta.changes ?? 0
+      if (batch[index]?.meta.changes) indexed++
     }
     cursor = results[results.length - 1]!.id
   }
@@ -145,7 +152,7 @@ function buildFtsQueueItemStatements(
         noteId,
         userId,
         segmentCJK(note.title),
-        segmentCJK(truncateText(note.content, LIMITS.ftsContentChars)),
+        segmentCJK(note.content),
         ...processGuardValues,
       ),
     db.prepare(
@@ -157,11 +164,12 @@ function buildFtsQueueItemStatements(
 }
 
 export async function drainFtsQueue(
-  db: D1Database,
+  env: FtsEnvironment,
   userId: string,
   max = FTS_DRAIN_BATCH,
   ignoreDelay = false,
 ): Promise<number> {
+  const db = env.DB
   const cutoff = ignoreDelay ? Date.now() : Date.now() - FTS_DRAIN_DELAY_MS
   const { results } = await db
     .prepare(
@@ -180,13 +188,13 @@ export async function drainFtsQueue(
   if (upsertIds.length) {
     const { results: noteRows } = await db
       .prepare(
-        `SELECT id, title, content, rev, content_hash, updated_at FROM notes
+        `SELECT id, title, content, content_key, rev, content_hash, updated_at FROM notes
           WHERE user_id = ?1 AND deleted_at IS NULL
             AND id IN (SELECT value FROM json_each(?2))`,
       )
       .bind(userId, JSON.stringify(upsertIds))
       .all<IndexableNote>()
-    for (const note of noteRows) notes.set(note.id, note)
+    for (const note of await readIndexableBodies(env, noteRows)) notes.set(note.id, note)
   }
 
   let statements: D1PreparedStatement[] = []
@@ -210,18 +218,29 @@ export async function hasPendingFtsWork(db: D1Database, userId: string): Promise
   return row?.pending === 1
 }
 
-export async function drainAllFtsQueues(db: D1Database, maxUsers = 20): Promise<number> {
+export async function drainAllFtsQueues(env: FtsEnvironment, maxUsers = 20): Promise<number> {
   const users = await selectQueueUsersRoundRobin(
-    db,
+    env.DB,
     'fts_index_queue',
     FTS_DRAIN_CURSOR_META_KEY,
     maxUsers,
   )
   let processed = 0
   for (const user_id of users) {
-    processed += await drainFtsQueue(db, user_id, FTS_DRAIN_ALL_BATCH)
+    processed += await drainFtsQueue(env, user_id, FTS_DRAIN_ALL_BATCH)
   }
   return processed
+}
+
+async function readIndexableBodies(env: FtsEnvironment, rows: IndexableNote[]): Promise<IndexableNote[]> {
+  const loaded: IndexableNote[] = []
+  for (let start = 0; start < rows.length; start += FTS_BODY_READ_CONCURRENCY) {
+    loaded.push(...await Promise.all(rows.slice(start, start + FTS_BODY_READ_CONCURRENCY).map(async (row) => ({
+      ...row,
+      content: truncateText(await readNoteBody(env, row), LIMITS.ftsContentChars),
+    }))))
+  }
+  return loaded
 }
 
 function shiftPlaceholders(sql: string, offset: number): string {

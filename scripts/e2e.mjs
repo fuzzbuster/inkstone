@@ -1262,9 +1262,10 @@ console.log('[registration toggle]')
   }
 
   console.log('[attachment backup round-trip]')
+  const roundTripContent = '\uFEFF# Attachment backup round-trip\r\n\r\nbackup-attachment-round-trip 正文🙂'
   const roundTripNote = await owner.req('POST', '/api/notes', {
     title: 'Attachment backup round-trip',
-    content: '# Attachment backup round-trip\n\nbackup-attachment-round-trip',
+    content: roundTripContent,
   })
   const roundTripForm = new FormData()
   roundTripForm.set(
@@ -1279,10 +1280,11 @@ console.log('[registration toggle]')
     body: roundTripForm,
   })
   const sourceAttachment = await roundTripUpload.json().catch(() => null)
+  const linkedRoundTripContent = `${roundTripContent}\r\n\r\n[round trip](/api/files/${sourceAttachment?.id})`
   const linkedRoundTrip = sourceAttachment?.id
     ? await owner.req('PATCH', `/api/notes/${roundTripNote.data?.id}`, {
         rev: roundTripNote.data?.rev,
-        content: `# Attachment backup round-trip\n\nbackup-attachment-round-trip\n\n[round trip](/api/files/${sourceAttachment.id})`,
+        content: linkedRoundTripContent,
       })
     : null
   check(
@@ -1360,6 +1362,10 @@ console.log('[registration toggle]')
     'JSON export explicitly excludes attachment binaries',
     jsonExport.status === 200 && Array.isArray(jsonBundle?.attachments) && jsonBundle.attachments.length === 0,
   )
+  check(
+    'JSON export preserves the exact note body',
+    jsonBundle?.notes?.find((note) => note.id === roundTripNote.data?.id)?.content === linkedRoundTripContent,
+  )
 
   const zipExport = await fetch(BASE + '/api/export?format=zip', {
     headers: { 'X-Inkstone-Client': '1', Cookie: owner.jar.cookie },
@@ -1412,6 +1418,13 @@ console.log('[registration toggle]')
       restoredAttachment?.status === 200 &&
       restoredAttachmentText === 'attachment survives export and cross-account restore',
     `status=${restoredResponse.status} result=${JSON.stringify(restoredResult)}`,
+  )
+  check(
+    'ZIP restore preserves the exact Markdown with the remapped attachment URL',
+    Boolean(restoredAttachmentId) && restoredNote?.data?.content === linkedRoundTripContent.replace(
+      `/api/files/${sourceAttachment?.id}`,
+      `/api/files/${restoredAttachmentId}`,
+    ),
   )
 
   const restoredTrash = await member.req('GET', '/api/notes?view=trash&limit=100')

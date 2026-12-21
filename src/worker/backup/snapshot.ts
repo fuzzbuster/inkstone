@@ -23,7 +23,8 @@ import {
   readAttachmentObjectStream,
 } from '../attachments/backend'
 import { attachmentObjectKey } from '../attachments/keys'
-import { NOTE_COLUMNS_FULL, toFolder, toNote, toTag, type FolderRow, type NoteRow, type TagRow } from '../db/rows'
+import { hydrateNoteBody, readNoteBody } from '../db/note-bodies'
+import { NOTE_COLUMNS_FULL, toFolder, toNote, toNoteSummary, toTag, type FolderRow, type NoteRow, type TagRow } from '../db/rows'
 import type { Env } from '../env'
 import { sha256Hex } from '../lib/encoding'
 import { ApiError } from '../lib/errors'
@@ -98,17 +99,18 @@ export async function buildSnapshot(env: Env, userId: string): Promise<Snapshot>
     ).bind(userId, afterId, NOTE_PAGE_SIZE).all<NoteRow>()
     if (!page.results.length) break
 
-    const missingAttachmentIds = new Set<string>()
+    const pageAttachmentIds = new Set<string>()
     for (const row of page.results) {
-      for (const id of extractAttachmentIds(row.content)) {
-        if (!attachmentsById.has(id)) missingAttachmentIds.add(id)
-      }
+      for (const id of extractAttachmentIds(row.content)) pageAttachmentIds.add(id)
     }
-    await loadReferencedAttachments(env.DB, userId, missingAttachmentIds, attachmentsById)
+    await loadReferencedAttachments(env.DB, userId, pageAttachmentIds, attachmentsById)
 
     for (const row of page.results) {
-      const note = toNote(row)
-      const noteAttachmentIds = new Set(extractAttachmentIds(note.content))
+      const note = toNoteSummary(row)
+      const { id: noteId, rev } = note
+      const content = await readNoteBody(env, row)
+      const noteAttachmentIds = extractAttachmentIds(content)
+      await loadReferencedAttachments(env.DB, userId, noteAttachmentIds, attachmentsById)
       for (const id of noteAttachmentIds) {
         const attachment = attachmentsById.get(id)
         if (!attachment) {
@@ -138,11 +140,11 @@ export async function buildSnapshot(env: Env, userId: string): Promise<Snapshot>
       }
       usedPaths.add(path.toLowerCase())
 
-      const rendered = renderNoteBody(note.content, path, attachmentPathById)
+      const rendered = renderNoteBody(content, path, attachmentPathById)
       const bytes = encoder.encode(rendered)
       const sha256 = await sha256Hex(bytes)
       const attachmentHashes = [...new Set(
-        [...noteAttachmentIds].map((id) => attachmentsById.get(id)!.sha256),
+        noteAttachmentIds.map((id) => attachmentsById.get(id)!.sha256),
       )].sort()
       const entry: MarkdownBackupNoteEntry = {
         id: note.id,
@@ -168,8 +170,8 @@ export async function buildSnapshot(env: Env, userId: string): Promise<Snapshot>
         open: () => openPlannedNote(
           env,
           userId,
-          row.id,
-          row.rev,
+          noteId,
+          rev,
           path,
           sha256,
           attachmentPathById,
@@ -252,10 +254,10 @@ export async function buildSnapshot(env: Env, userId: string): Promise<Snapshot>
 async function loadReferencedAttachments(
   db: D1Database,
   userId: string,
-  ids: ReadonlySet<string>,
+  ids: Iterable<string>,
   target: Map<string, AttachmentSnapshotRow>,
 ): Promise<void> {
-  const values = [...ids]
+  const values = [...ids].filter((id) => !target.has(id))
   for (let offset = 0; offset < values.length; offset += ATTACHMENT_LOOKUP_BATCH) {
     const chunk = values.slice(offset, offset + ATTACHMENT_LOOKUP_BATCH)
     const { results } = await db.prepare(
@@ -340,7 +342,7 @@ export async function buildJsonExport(env: Env, userId: string): Promise<Uint8Ar
     if (!page.results.length) break
 
     for (const row of page.results) {
-      append(`${firstNote ? '' : ','}${JSON.stringify(toNote(row))}`)
+      append(`${firstNote ? '' : ','}${JSON.stringify(toNote(await hydrateNoteBody(env, row)))}`)
       firstNote = false
     }
 
@@ -419,11 +421,12 @@ async function openPlannedNote(
   attachmentPaths: ReadonlyMap<string, string>,
 ): Promise<ReadableStream<Uint8Array>> {
   const row = await env.DB.prepare(
-    `SELECT ${NOTE_COLUMNS_FULL} FROM notes n
-      WHERE n.user_id = ?1 AND n.id = ?2 AND n.rev = ?3`,
-  ).bind(userId, noteId, expectedRev).first<NoteRow>()
+    `SELECT title, content, content_key FROM notes
+      WHERE user_id = ?1 AND id = ?2 AND rev = ?3`,
+  ).bind(userId, noteId, expectedRev).first<Pick<NoteRow, 'title' | 'content' | 'content_key'>>()
   if (!row) throw new Error(`A note changed while the backup was running: ${noteId}`)
-  const bytes = encoder.encode(renderNoteBody(row.content, notePath, attachmentPaths))
+  const content = await readNoteBody(env, row)
+  const bytes = encoder.encode(renderNoteBody(content, notePath, attachmentPaths))
   if ((await sha256Hex(bytes)) !== expectedSha256) {
     throw new Error(`A note changed while the backup was running: ${row.title}`)
   }

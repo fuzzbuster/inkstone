@@ -4,6 +4,7 @@ import { runAttachmentCleanup } from './attachments/cleanup'
 import { runScheduledBackups } from './backup/scheduler'
 import { initializeDatabase } from './db/schema'
 import { drainAllFtsQueues } from './db/fts'
+import { maintainNoteBodies } from './db/note-bodies'
 import { drainAiIndexQueue } from './mcp/ai-search'
 import { providerForScheduled } from './mcp/oauth'
 import { purgeRevokedMcpApiKeys } from './mcp/api-keys'
@@ -28,6 +29,7 @@ export async function runScheduledMaintenance(env: Env): Promise<void> {
     purgeRevokedMcpApiKeys(env.DB),
     providerForScheduled(env).purgeExpiredData(env, { batchSize: 100 }),
     drainAiIndexQueue(env, 300),
-    drainAllFtsQueues(env.DB),
+    drainAllFtsQueues(env),
+    maintainNoteBodies(env),
   ])
 }

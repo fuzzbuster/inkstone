@@ -28,6 +28,7 @@ import {
 } from '../attachments/backend'
 import { attachmentObjectKey, type AttachmentObjectStorage } from '../attachments/keys'
 import type { AppBindings } from '../env'
+import { readNoteBody, storeNoteBody } from '../db/note-bodies'
 import {
   buildNoteDerivedStatements,
   pruneOrphanTags,
@@ -415,6 +416,7 @@ async function importBackupFileBatch(
     if (!note && !attachment) throw new Error(`The file is not listed in the backup manifest: ${path}`)
     return { file, path, note, attachment }
   })
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
   for (const item of planned) {
     const entry = item.note ?? item.attachment!
@@ -427,7 +429,7 @@ async function importBackupFileBatch(
     )
     if (item.note) {
       try {
-        new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes)
+        decoder.decode(bytes)
       } catch {
         throw new Error(`The Markdown file is not valid UTF-8: ${item.note.path}`)
       }
@@ -444,7 +446,7 @@ async function importBackupFileBatch(
     const bytes = new Uint8Array(await item.file.arrayBuffer())
     let text: string
     try {
-      text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes)
+      text = decoder.decode(bytes)
     } catch {
       throw new Error(`The Markdown file is not valid UTF-8: ${entry.path}`)
     }
@@ -1346,13 +1348,14 @@ async function updateImportedNote(
   ctx: ImportContext,
 ): Promise<'updated' | 'skipped' | 'conflict' | 'missing'> {
   const current = await c.env.DB.prepare(
-    `SELECT id, title, content, rev, position, is_pinned, is_starred, is_archived,
+    `SELECT id, title, content, content_key, rev, position, is_pinned, is_starred, is_archived,
             created_at, updated_at, deleted_at
        FROM notes WHERE id = ?1 AND user_id = ?2`,
   ).bind(existing.id, userId).first<{
     id: string
     title: string
     content: string
+    content_key: string | null
     rev: number
     position: number
     is_pinned: number
@@ -1368,6 +1371,8 @@ async function updateImportedNote(
   const title = truncateText(input.title.trim(), LIMITS.titleMaxLength)
   const { words, chars } = countText(input.content)
   const hash = await sha256Hex(input.content)
+  const previousContent = await readNoteBody(c.env, current)
+  const body = await storeNoteBody(c.env, input.content)
   const nextRev = current.rev + 1
   const updatedAt = validTimestamp(input.updatedAt) || importedUpdatedAt
   const createdAt = Math.min(validTimestamp(input.createdAt) || current.created_at, updatedAt)
@@ -1378,13 +1383,15 @@ async function updateImportedNote(
       AND content_hash = ?4 AND title = ?5 AND updated_at = ?6)`
   const mutationValues = [current.id, userId, nextRev, hash, title, updatedAt] as const
   const update = c.env.DB.prepare(
-    `UPDATE notes SET title = ?1, content = ?2, excerpt = ?3, word_count = ?4, char_count = ?5,
-       content_hash = ?6, folder_id = ?7, is_pinned = ?8, is_starred = ?9, is_archived = ?10,
-       position = ?11, created_at = ?12, updated_at = ?13, rev = ?14, deleted_at = ?15
-      WHERE id = ?16 AND user_id = ?17 AND rev = ?18`,
+    `UPDATE notes SET title = ?1, content = ?2, content_key = ?3, excerpt = ?4,
+       word_count = ?5, char_count = ?6, content_hash = ?7, folder_id = ?8,
+       is_pinned = ?9, is_starred = ?10, is_archived = ?11, position = ?12,
+       created_at = ?13, updated_at = ?14, rev = ?15, deleted_at = ?16
+      WHERE id = ?17 AND user_id = ?18 AND rev = ?19`,
   ).bind(
     title,
-    input.content,
+    body.content,
+    body.content_key,
     deriveExcerpt(input.content),
     words,
     chars,
@@ -1404,7 +1411,7 @@ async function updateImportedNote(
   )
 
   const statements: D1PreparedStatement[] = [update]
-  if (current.content !== input.content || current.title !== title) {
+  if (previousContent !== input.content || current.title !== title) {
     const snapshotAt = Date.now()
     statements.push(
       c.env.DB.prepare(
@@ -1416,8 +1423,8 @@ async function updateImportedNote(
         current.id,
         userId,
         current.title,
-        current.content,
-        utf8ByteLength(current.content),
+        previousContent,
+        utf8ByteLength(previousContent),
         snapshotAt,
         ...mutationValues,
       ),
@@ -1479,12 +1486,13 @@ async function insertNote(
   const title = truncateText(input.title.trim(), LIMITS.titleMaxLength)
 
   const hash = await sha256Hex(input.content)
+  const body = await storeNoteBody(c.env, input.content)
   let inserted = false
   for (let attempt = 0; attempt < 2; attempt++) {
     const insert = c.env.DB.prepare(
-      `INSERT INTO notes (id, user_id, folder_id, title, content, excerpt, rev, word_count, char_count,
+      `INSERT INTO notes (id, user_id, folder_id, title, content, content_key, excerpt, rev, word_count, char_count,
          is_pinned, is_starred, is_archived, position, content_hash, created_at, updated_at, deleted_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
        ON CONFLICT(id) DO NOTHING`,
     )
       .bind(
@@ -1492,7 +1500,8 @@ async function insertNote(
         userId,
         input.folderId,
         title,
-        input.content,
+        body.content,
+        body.content_key,
         deriveExcerpt(input.content),
         words,
         chars,

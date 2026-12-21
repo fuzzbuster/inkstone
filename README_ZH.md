@@ -62,6 +62,22 @@ Inkstone 是运行在 Cloudflare Workers 上的浏览器笔记本。笔记始终
 
 现有数据库会通过带版本号、可重复安全执行的迁移自动升级。自托管实例更新前仍建议保留一份最新备份；发现新的稳定版本时，只有站长会收到专门的更新提醒，不会打扰普通成员。
 
+## 可选的 R2 正文存储
+
+Inkstone 默认把笔记的当前正文存入 D1。要启用 R2，请在部署使用的 Wrangler 配置中增加下列绑定，并为本实例的 D1 数据库使用独立的正文桶。
+
+```toml
+[[r2_buckets]]
+binding = "NOTE_BODIES"
+bucket_name = "inkstone-note-bodies"
+```
+
+在现有的 `[vars]` 下添加 `NOTE_BODY_BACKEND = "r2"`。新建和编辑的正文立即写入 R2，已有正文由定时任务分批迁移。迁移期间每篇笔记按当前所在位置读取。元数据、搜索索引和版本历史保存在 D1。附件选用 R2 或 KV 均可。
+
+如需切回，将 `NOTE_BODY_BACKEND` 设为 `"d1"`，迁移期间保留 R2 绑定。在 D1 执行 `SELECT COUNT(*) FROM notes WHERE content_key IS NOT NULL`，确认结果为 0 后，下次部署即可移除绑定。切换前导出一份最新备份，正文桶请设为私有。回退到旧版应用前也需先把正文迁回 D1。
+
+本地可通过 `npm run dev:body-r2` 使用 Workerd 验证。
+
 ## 保存外链图片
 
 在已部署的 Cloudflare Worker 上添加密钥 `EXTERNAL_IMAGE_IMPORT_ENABLED`，值填 `true`。本地 workerd 没有 Cloudflare 的出站 IP 防护，请保持该变量未设置。Worker 需要绑定 R2 或 KV 附件存储。

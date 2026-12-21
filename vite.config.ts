@@ -131,7 +131,16 @@ const config: UserConfigFnPromise = async ({ mode, command }) => ({
             configPath: mode === 'kv' ? './wrangler.kv.toml' : undefined,
             persistState: !ephemeralDevState,
             ...(command === 'serve' && mode !== 'ai'
-              ? { config: (worker) => { delete worker.ai } }
+              ? { config: (worker) => {
+                  delete worker.ai
+                  if (mode === 'body-r2') {
+                    worker.vars = { ...worker.vars, NOTE_BODY_BACKEND: 'r2' }
+                    worker.r2_buckets = [...(worker.r2_buckets ?? []), {
+                      binding: 'NOTE_BODIES',
+                      bucket_name: 'inkstone-note-bodies',
+                    }]
+                  }
+                } }
               : {}),
           }),
         ]),

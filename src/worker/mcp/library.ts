@@ -8,6 +8,7 @@ import { drainAttachmentCleanup } from '../attachments/cleanup'
 import { attachmentCleanupTarget, attachmentObjectKey, type AttachmentObjectStorage } from '../attachments/keys'
 import { persistAttachmentWithinQuota } from '../attachments/storage'
 import { runBackup } from '../backup/engine'
+import { readNoteBody } from '../db/note-bodies'
 import type { Env } from '../env'
 import { ApiError } from '../lib/errors'
 import { fromBase64, sha256Hex, toBase64 } from '../lib/encoding'
@@ -40,18 +41,19 @@ export async function duplicateMcpNote(
   input: { operationId: string; noteId: string },
 ) {
   const source = await context.env.DB.prepare(
-    `SELECT title, content, folder_id FROM notes
+    `SELECT title, content, content_key, folder_id FROM notes
       WHERE id = ?1 AND user_id = ?2 AND deleted_at IS NULL`,
   ).bind(input.noteId, context.userId).first<{
     title: string
     content: string
+    content_key: string | null
     folder_id: string | null
   }>()
   if (!source) throw ApiError.notFound('Note not found')
   return createMcpNote(context, {
     operationId: input.operationId,
     title: duplicateTitle(source.title),
-    content: source.content,
+    content: await readNoteBody(context.env, source),
     folderId: source.folder_id,
   })
 }
@@ -132,12 +134,12 @@ export async function restoreMcpNoteVersion(
   })
 }
 
-export async function getMcpNoteProperties(db: D1Database, userId: string, noteId: string) {
-  const row = await db.prepare(
-    `SELECT title, content, rev FROM notes WHERE id = ?1 AND user_id = ?2 AND deleted_at IS NULL`,
-  ).bind(noteId, userId).first<{ title: string; content: string; rev: number }>()
+export async function getMcpNoteProperties(env: Env, userId: string, noteId: string) {
+  const row = await env.DB.prepare(
+    `SELECT title, content, content_key, rev FROM notes WHERE id = ?1 AND user_id = ?2 AND deleted_at IS NULL`,
+  ).bind(noteId, userId).first<{ title: string; content: string; content_key: string | null; rev: number }>()
   if (!row) throw ApiError.notFound('Note not found')
-  const parsed = parseFrontMatter(row.content)
+  const parsed = parseFrontMatter(await readNoteBody(env, row))
   if (parsed.errors.length) throw ApiError.conflict('The note has invalid Front Matter', { errors: parsed.errors })
   return { note_id: noteId, title: row.title, rev: row.rev, properties: parsed.data }
 }
@@ -153,10 +155,10 @@ export async function updateMcpNoteProperties(
   },
 ) {
   const row = await context.env.DB.prepare(
-    `SELECT content FROM notes WHERE id = ?1 AND user_id = ?2 AND deleted_at IS NULL`,
-  ).bind(input.noteId, context.userId).first<{ content: string }>()
+    `SELECT content, content_key FROM notes WHERE id = ?1 AND user_id = ?2 AND deleted_at IS NULL`,
+  ).bind(input.noteId, context.userId).first<{ content: string; content_key: string | null }>()
   if (!row) throw ApiError.notFound('Note not found')
-  const parsed = parseFrontMatter(row.content)
+  const parsed = parseFrontMatter(await readNoteBody(context.env, row))
   if (parsed.errors.length) throw ApiError.conflict('The note has invalid Front Matter', { errors: parsed.errors })
   const properties = input.mode === 'replace' ? input.properties : { ...parsed.data, ...input.properties }
   for (const [key, value] of Object.entries(properties)) {
@@ -180,21 +182,28 @@ export async function updateMcpNoteProperties(
 }
 
 export async function queryMcpNoteProperties(
-  db: D1Database,
+  env: Env,
   userId: string,
   input: {
     conditions: Array<{ key: string; operator: 'exists' | 'equals' | 'contains'; value?: unknown }>
     limit?: number
   },
 ) {
-  const { results } = await db.prepare(
-    `SELECT id, title, content, rev, updated_at FROM notes
+  const { results } = await env.DB.prepare(
+    `SELECT id, title, content, content_key, rev, updated_at FROM notes
       WHERE user_id = ?1 AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 500`,
-  ).bind(userId).all<{ id: string; title: string; content: string; rev: number; updated_at: number }>()
+  ).bind(userId).all<{
+    id: string
+    title: string
+    content: string
+    content_key: string | null
+    rev: number
+    updated_at: number
+  }>()
   const limit = Math.max(1, Math.min(50, input.limit ?? 20))
   const matches = []
   for (const note of results) {
-    const parsed = parseFrontMatter(note.content)
+    const parsed = parseFrontMatter(await readNoteBody(env, note))
     if (parsed.errors.length) continue
     const accepted = input.conditions.every((condition) => propertyMatches(parsed.data, condition))
     if (!accepted) continue

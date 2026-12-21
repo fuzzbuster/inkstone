@@ -139,7 +139,7 @@ export function createInkstoneMcpServer(options: InkstoneMcpServerOptions): McpS
     },
     async ({ id }, ctx) => safeTool(async () => {
       requireScope(ctx, options.auth, MCP_SCOPES.read)
-      return structured(await fetchMcpNote(options.env.DB, options.auth.userId, options.origin, id))
+      return structured(await fetchMcpNote(options.env, options.auth.userId, options.origin, id))
     }),
   )
 
@@ -208,7 +208,7 @@ export function createInkstoneMcpServer(options: InkstoneMcpServerOptions): McpS
       annotations: readOnlyAnnotations(),
     },
     async (input, ctx) => customTool(ctx, options, () => readMcpNote(
-      options.env.DB,
+      options.env,
       options.auth.userId,
       options.origin,
       {
@@ -235,7 +235,7 @@ export function createInkstoneMcpServer(options: InkstoneMcpServerOptions): McpS
       annotations: readOnlyAnnotations(),
     },
     async ({ note_id, limit }, ctx) => customTool(ctx, options, () => getMcpNoteContext(
-      options.env.DB,
+      options.env,
       options.auth.userId,
       options.origin,
       note_id,
@@ -855,7 +855,7 @@ export function createInkstoneMcpServer(options: InkstoneMcpServerOptions): McpS
       annotations: readOnlyAnnotations(),
     },
     async ({ note_id }, ctx) => customTool(ctx, options, () => getMcpNoteProperties(
-      options.env.DB,
+      options.env,
       options.auth.userId,
       note_id,
     )),
@@ -905,7 +905,7 @@ export function createInkstoneMcpServer(options: InkstoneMcpServerOptions): McpS
       annotations: readOnlyAnnotations(),
     },
     async (input, ctx) => customTool(ctx, options, () => queryMcpNoteProperties(
-      options.env.DB,
+      options.env,
       options.auth.userId,
       input,
     )),

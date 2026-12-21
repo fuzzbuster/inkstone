@@ -1,5 +1,6 @@
 import { Hono } from 'hono'
 import { initializeDatabase } from './db/schema'
+import { configuredNoteBodyBackend } from './db/note-bodies'
 import { ApiError, errorResponse } from './lib/errors'
 import { loadSession, requireClientHeader } from './middleware/auth'
 import { authRoutes } from './routes/auth'
@@ -76,6 +77,8 @@ export function createApp() {
       r2: Boolean(c.env.FILES),
       kv: Boolean(c.env.FILES_KV),
       attachmentStorage: selectAttachmentStorage(c.env),
+      noteBodyBackend: configuredNoteBodyBackend(c.env),
+      noteBodyBucket: Boolean(c.env.NOTE_BODIES),
       realtime: Boolean(c.env.SYNC_HUB),
       credentialVault: Boolean(c.env.CREDENTIAL_VAULT),
       mcp: Boolean(c.env.OAUTH_KV),

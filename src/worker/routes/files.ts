@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import { getCookie } from 'hono/cookie'
 import { LIMITS } from '@shared/constants'
-import { extractAttachmentIds } from '@shared/markdown-utils'
+import { noteBodyAttachmentIds, type StoredNoteBody } from '../db/note-bodies'
 import type { Attachment } from '@shared/types'
 import {
   hasAttachmentStorage,
@@ -233,17 +233,17 @@ filesRoutes.get('/:id', async (c) => {
   let allowed = Boolean(userId && userId === row.user_id)
   if (!allowed && isValidSlug(shareSlug)) {
     const share = await c.env.DB.prepare(
-      `SELECT s.slug, s.password_hash, n.content
+      `SELECT s.slug, s.password_hash, n.content, n.content_key
          FROM shares s
          JOIN notes n ON n.id = s.note_id AND n.user_id = s.user_id
         WHERE s.slug = ?1 AND s.user_id = ?2 AND n.deleted_at IS NULL
           AND (s.expires_at IS NULL OR s.expires_at > ?3)`,
     )
       .bind(shareSlug, row.user_id, Date.now())
-      .first<{ slug: string; password_hash: string | null; content: string }>()
+      .first<StoredNoteBody & { slug: string; password_hash: string | null }>()
     allowed = Boolean(
       share &&
-        extractAttachmentIds(share.content).includes(row.id) &&
+        noteBodyAttachmentIds(share).includes(row.id) &&
         (!share.password_hash ||
           (await verifyShareAssetSession(
             c.env.DB,

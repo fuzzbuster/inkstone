@@ -3,8 +3,9 @@ import { LIMITS } from '@shared/constants'
 import { segmentCJK, toPlainText, wikiNoteTarget } from '@shared/markdown-utils'
 import { sliceText, truncateText } from '@shared/text-utils'
 import type { GraphResponse, SearchHit, SearchResponse } from '@shared/types'
-import type { AppBindings } from '../env'
+import type { AppBindings, Env } from '../env'
 import { drainFtsQueue, hasPendingFtsWork, rebuildFtsIndex } from '../db/fts'
+import { readNoteBody } from '../db/note-bodies'
 import { NOTE_COLUMNS, toNoteSummary, type NoteRow } from '../db/rows'
 import { ApiError } from '../lib/errors'
 import { isValidId } from '../lib/id'
@@ -17,6 +18,12 @@ import { requireAuth } from '../middleware/auth'
 export const searchRoutes = new Hono<AppBindings>()
 
 const GRAPH_EDGE_CANDIDATE_LIMIT = 10_000
+const LIKE_CANDIDATE_PAGE = 50
+const BODY_READ_CONCURRENCY = 5
+
+type SearchEnvironment = Pick<Env, 'DB' | 'NOTE_BODIES'>
+type SearchRow = NoteRow & { content_key: string | null }
+type LikeCandidate = SearchRow & { title_rank: number }
 
 
 export interface ParsedQuery {
@@ -115,7 +122,7 @@ export interface UserSearchResult {
 }
 
 export async function searchUserNotes(
-  db: D1Database,
+  env: SearchEnvironment,
   userId: string,
   raw: string,
   limit: number,
@@ -128,8 +135,8 @@ export async function searchUserNotes(
   let useFts = ftsEnabled
   if (useFts) {
     try {
-      if (drain) await drainFtsQueue(db, userId, 50, true)
-      useFts = !(await hasPendingFtsWork(db, userId))
+      if (drain) await drainFtsQueue(env, userId, 50, true)
+      useFts = !(await hasPendingFtsWork(env.DB, userId))
     } catch {
       useFts = false
     }
@@ -137,7 +144,7 @@ export async function searchUserNotes(
 
   if (useFts && query.terms.length && !query.trash) {
     try {
-      return { results: await ftsSearch(db, userId, query, limit), mode: 'fts', query }
+      return { results: await ftsSearch(env, userId, query, limit), mode: 'fts', query }
     } catch (error) {
       console.warn(
         '[inkstone] FTS query failed; falling back to LIKE:',
@@ -145,7 +152,7 @@ export async function searchUserNotes(
       )
     }
   }
-  return { results: await likeSearch(db, userId, query, limit), mode: 'like', query }
+  return { results: await likeSearch(env, userId, query, limit), mode: 'like', query }
 }
 
 
@@ -179,7 +186,7 @@ searchRoutes.get('/search', requireAuth, async (c) => {
 
   const { ftsEnabled } = c.get('database')
   scheduleFtsDrain(c, 50)
-  const result = await searchUserNotes(c.env.DB, userId, raw, limit, ftsEnabled, false)
+  const result = await searchUserNotes(c.env, userId, raw, limit, ftsEnabled, false)
   const q = result.query
 
   const body: SearchResponse = {
@@ -198,7 +205,7 @@ searchRoutes.get('/search', requireAuth, async (c) => {
 })
 
 async function ftsSearch(
-  db: D1Database,
+  env: SearchEnvironment,
   userId: string,
   q: ParsedQuery,
   limit: number,
@@ -215,9 +222,9 @@ async function ftsSearch(
   binds.push(limit)
 
 
-  const { results } = await db
+  const { results } = await env.DB
     .prepare(
-      `SELECT ${NOTE_COLUMNS}, ${contentWindow} AS content,
+      `SELECT ${NOTE_COLUMNS}, n.content_key, ${contentWindow} AS content,
               bm25(notes_fts, 0.0, 0.0, 10.0, 1.0) AS score
          FROM notes_fts JOIN notes n
            ON n.id = notes_fts.note_id AND n.user_id = notes_fts.user_id
@@ -226,57 +233,90 @@ async function ftsSearch(
         LIMIT ?${binds.length}`,
     )
     .bind(...binds)
-    .all<NoteRow & { content: string; score: number }>()
+    .all<SearchRow & { score: number }>()
 
-  if (!results.length) return []
-
-  return results.map((row) => ({
+  return mapSearchRows(results, async (row) => ({
     note: toNoteSummary(row),
-    snippet: makeSnippet(row.content ?? '', q.terms),
+    snippet: makeSnippet(await searchContentWindow(env, row, q.terms[0]!), q.terms),
     score: -row.score,
   }))
 }
 
 async function likeSearch(
-  db: D1Database,
+  env: SearchEnvironment,
   userId: string,
   q: ParsedQuery,
   limit: number,
 ): Promise<SearchHit[]> {
   const binds: unknown[] = [userId]
-  const termBindIndexes: number[] = []
   let where = 'n.user_id = ?1'
   where += q.trash ? ' AND n.deleted_at IS NOT NULL' : ' AND n.deleted_at IS NULL'
 
-  for (const term of q.terms) {
-    binds.push(`%${escapeLike(term)}%`)
-    const i = binds.length
-    termBindIndexes.push(i)
-    where += ` AND (n.title LIKE ?${i} ESCAPE '\\' OR n.content LIKE ?${i} ESCAPE '\\')`
+  const patterns = q.terms.map((term) => {
+    const index = binds.push(`%${escapeLike(term)}%`)
+    return `?${index} ESCAPE '\\'`
+  })
+  if (patterns.length) {
+    const contentMatches = patterns.map((pattern) =>
+      `(n.title LIKE ${pattern} OR n.content LIKE ${pattern})`,
+    ).join(' AND ')
+    where += ` AND (n.content_key IS NOT NULL OR (n.content_key IS NULL AND ${contentMatches}))`
   }
   applyFilters(q, binds, (clause) => (where += clause))
 
   const candidateLimit = q.terms.length ? Math.min(limit * 3, 600) : limit
   let contentSelect = 'n.excerpt'
-  if (q.terms.length) {
-    binds.push(q.terms[0]!)
+  const firstTerm = q.terms[0]
+  const foldedFirstTerm = firstTerm === undefined ? '' : asciiLower(firstTerm)
+  if (firstTerm !== undefined) {
+    binds.push(firstTerm)
     contentSelect = contentWindowSql(binds.length)
   }
-  binds.push(candidateLimit)
-  const titleRank = termBindIndexes.length
-    ? termBindIndexes.map((index) => `(CASE WHEN n.title LIKE ?${index} ESCAPE '\\' THEN 10 ELSE 0 END)`).join(' + ')
-    : '0'
-  const { results } = await db
-    .prepare(
-      `SELECT ${NOTE_COLUMNS}, ${contentSelect} AS content FROM notes n
-        WHERE ${where}
-        ORDER BY ${titleRank} DESC, n.updated_at DESC, n.id ASC
-        LIMIT ?${binds.length}`,
-    )
-    .bind(...binds)
-    .all<NoteRow & { content: string }>()
+  const rankSql = patterns.map((pattern) => `(CASE WHEN n.title LIKE ${pattern} THEN 10 ELSE 0 END)`).join(' + ') || '0'
+  const terms = q.terms.map((term) => ({
+    text: asciiLower(beforeNul(term)),
+    matchesSuffix: term.includes('\0'),
+  }))
+  const ranked: Array<{ row: NoteRow; score: number }> = []
+  let cursor: LikeCandidate | undefined
+  while (ranked.length < candidateLimit) {
+    const pageBinds = [...binds]
+    let pageWhere = where
+    if (cursor) {
+      const rankParam = pageBinds.push(cursor.title_rank)
+      const timeParam = pageBinds.push(cursor.updated_at)
+      const idParam = pageBinds.push(cursor.id)
+      pageWhere += ` AND (-(${rankSql}), -n.updated_at, n.id) > (-?${rankParam}, -?${timeParam}, ?${idParam})`
+    }
+    const pageSize = cursor ? LIKE_CANDIDATE_PAGE : candidateLimit
+    const limitParam = pageBinds.push(pageSize)
+    const { results } = await env.DB.prepare(
+      `SELECT ${NOTE_COLUMNS}, n.content_key, ${contentSelect} AS content, ${rankSql} AS title_rank
+         FROM notes n WHERE ${pageWhere}
+        ORDER BY title_rank DESC, n.updated_at DESC, n.id ASC LIMIT ?${limitParam}`,
+    ).bind(...pageBinds).all<LikeCandidate>()
 
-  const ranked = results.map((row) => ({ row, score: scoreOf(row, q.terms) }))
+    const matches = await mapSearchRows(results, async (row) => {
+      if (firstTerm !== undefined && row.content_key) {
+        const content = await readNoteBody(env, row)
+        const title = asciiLower(beforeNul(row.title))
+        const lower = asciiLower(content)
+        const body = beforeNul(lower)
+        for (const term of terms) {
+          const hit = term.matchesSuffix
+            ? title.endsWith(term.text) || body.endsWith(term.text)
+            : title.includes(term.text) || body.includes(term.text)
+          if (!hit) return null
+        }
+        row.content = windowAround(content, lower.indexOf(foldedFirstTerm))
+      }
+      return { row, score: scoreOf(row, q.terms) }
+    }, candidateLimit - ranked.length)
+    ranked.push(...matches)
+    if (results.length < pageSize) break
+    cursor = results.at(-1)
+  }
+
   if (q.terms.length) {
     ranked.sort(
       (a, b) =>
@@ -290,6 +330,48 @@ async function likeSearch(
     snippet: makeSnippet(row.content, q.terms),
     score,
   }))
+}
+
+async function mapSearchRows<Row, Value>(
+  rows: Row[],
+  map: (row: Row) => Promise<Value | null>,
+  limit = rows.length,
+): Promise<Value[]> {
+  const values: Value[] = []
+  for (let start = 0; start < rows.length && values.length < limit; start += BODY_READ_CONCURRENCY) {
+    const batch = await Promise.all(rows.slice(start, start + BODY_READ_CONCURRENCY).map(map))
+    for (const value of batch) {
+      if (value !== null) values.push(value)
+      if (values.length === limit) break
+    }
+  }
+  return values
+}
+
+async function searchContentWindow(env: SearchEnvironment, row: SearchRow, term: string): Promise<string> {
+  if (!row.content_key) return row.content
+  const content = await readNoteBody(env, row)
+  return windowAround(content, asciiLower(content).indexOf(asciiLower(term)))
+}
+
+function asciiLower(text: string): string {
+  return text.replace(/[A-Z]+/g, (run) => run.toLowerCase())
+}
+
+function beforeNul(text: string): string {
+  const nul = text.indexOf('\0')
+  return nul < 0 ? text : text.slice(0, nul)
+}
+
+const WINDOW_PREFIX_CHARS = 180
+const WINDOW_LENGTH_CHARS = 520
+
+function windowAround(content: string, found: number): string {
+  const prefix = Array.from(content.slice(Math.max(0, found - 2 * WINDOW_PREFIX_CHARS), Math.max(0, found)))
+    .slice(-WINDOW_PREFIX_CHARS).join('')
+  const start = Math.max(0, found - prefix.length)
+  return Array.from(beforeNul(content).slice(start, start + 2 * WINDOW_LENGTH_CHARS))
+    .slice(0, WINDOW_LENGTH_CHARS).join('')
 }
 
 function applyFilters(q: ParsedQuery, binds: unknown[], append: (clause: string) => void): void {
@@ -362,7 +444,9 @@ function escapeLike(text: string): string {
 
 function contentWindowSql(termBindIndex: number): string {
   const found = `instr(lower(n.content), lower(?${termBindIndex}))`
-  return `substr(n.content, CASE WHEN ${found} > 180 THEN ${found} - 180 ELSE 1 END, 520)`
+  return `CASE WHEN n.content_key IS NULL
+    THEN substr(n.content, MAX(1, ${found} - ${WINDOW_PREFIX_CHARS}), ${WINDOW_LENGTH_CHARS})
+    ELSE '' END`
 }
 
 
@@ -629,7 +713,7 @@ searchRoutes.post('/search/reindex', requireAuth, async (c) => {
       }
       throw error
     }
-    const count = await rebuildFtsIndex(c.env.DB, userId)
+    const count = await rebuildFtsIndex(c.env, userId)
     return c.json({ ok: true, indexed: count })
   } finally {
     await release()

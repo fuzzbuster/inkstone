@@ -11,6 +11,7 @@
 import { toPlainText } from '@shared/markdown-utils'
 import { truncateText } from '@shared/text-utils'
 import { getMeta, selectQueueUsersRoundRobin, setMeta } from '../db/metadata'
+import { readNoteBody } from '../db/note-bodies'
 import type { Env } from '../env'
 
 export const AI_EMBEDDING_MODEL = '@cf/baai/bge-m3'
@@ -56,7 +57,7 @@ interface EmbeddingRow {
   excerpt: string
   rev: number
   updated_at: number
-  vector: ArrayBuffer
+  vector: ArrayBuffer | number[]
 }
 
 export interface SemanticFilters {
@@ -269,9 +270,9 @@ async function processQueueItem(env: Env, userId: string, item: QueueRow): Promi
     return
   }
   const note = await db.prepare(
-    `SELECT title, content FROM notes
+    `SELECT title, content, content_key FROM notes
       WHERE id = ?1 AND user_id = ?2 AND deleted_at IS NULL`,
-  ).bind(item.note_id, userId).first<{ title: string; content: string }>()
+  ).bind(item.note_id, userId).first<{ title: string; content: string; content_key: string | null }>()
   if (!note) {
     await db.batch([
       db.prepare(
@@ -285,7 +286,7 @@ async function processQueueItem(env: Env, userId: string, item: QueueRow): Promi
     ])
     return
   }
-  const text = `${note.title}\n${note.content}`.slice(0, EMBED_TEXT_MAX_CHARS)
+  const text = `${note.title}\n${await readNoteBody(env, note)}`.slice(0, EMBED_TEXT_MAX_CHARS)
   const vector = await embedText(ai, text)
   await db.batch([
     db.prepare(
@@ -419,8 +420,9 @@ export function encodeVector(vector: Float32Array): ArrayBuffer {
   return new Float32Array(vector).buffer
 }
 
-export function decodeVector(buffer: ArrayBuffer): Float32Array {
-  const view = new Float32Array(buffer)
+export function decodeVector(value: ArrayBuffer | number[]): Float32Array {
+  const bytes = Array.isArray(value) ? Uint8Array.from(value).buffer : value
+  const view = new Float32Array(bytes)
   return view.length === AI_EMBEDDING_DIMS ? view : view.slice(0, AI_EMBEDDING_DIMS)
 }
 

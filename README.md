@@ -71,6 +71,22 @@ Images stay inside the drawing, so Markdown exports and backups are self-contain
 
 Existing databases are upgraded automatically through versioned, idempotent migrations. Keep a current backup before updating any self-hosted deployment. When a newer stable Inkstone release is available, the owner receives a focused reminder without interrupting regular members.
 
+## Optional R2 note bodies
+
+Inkstone defaults to storing current Markdown bodies in D1. To store them in R2, add the following binding to the Wrangler configuration you deploy. Use a bucket dedicated to note bodies and to this D1 database.
+
+```toml
+[[r2_buckets]]
+binding = "NOTE_BODIES"
+bucket_name = "inkstone-note-bodies"
+```
+
+Add `NOTE_BODY_BACKEND = "r2"` under the existing `[vars]` section. New and edited bodies use the bucket immediately. The scheduled maintenance task migrates existing bodies in batches. During the migration, the application reads each row from its current location. D1 still holds metadata, search indexes, and version history. Either attachment configuration works with this option.
+
+To move back, set `NOTE_BODY_BACKEND = "d1"` and keep the R2 binding during migration. Check `SELECT COUNT(*) FROM notes WHERE content_key IS NOT NULL` in D1. Once the result is zero, the next deployment can omit the binding. Take a current Inkstone export before switching and keep the bucket private. Older application builds need the bodies back in D1 before they can read them.
+
+Use `npm run dev:body-r2` to try this configuration with local Workerd storage.
+
 ## Save external images
 
 Add the secret `EXTERNAL_IMAGE_IMPORT_ENABLED` with the value `true` to the deployed Cloudflare Worker. Keep it unset in local workerd, where Cloudflare's outbound IP protections are unavailable. The Worker needs an R2 or KV attachment binding.

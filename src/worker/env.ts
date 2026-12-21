@@ -11,6 +11,10 @@ export interface Env {
 
   FILES_KV?: KVNamespace
 
+  NOTE_BODIES?: R2Bucket
+
+  NOTE_BODY_BACKEND?: string
+
   OAUTH_KV: KVNamespace
 
   OAUTH_PROVIDER?: OAuthHelpers

@@ -1,8 +1,9 @@
 import { LIMITS } from '@shared/constants'
 import { countText, deriveExcerpt, deriveTitle } from '@shared/markdown-utils'
 import { truncateText, utf8ByteLength } from '@shared/text-utils'
-import type { Note } from '@shared/types'
-import { NOTE_COLUMNS_FULL, toNote, type NoteRow } from '../db/rows'
+import type { NoteSummary } from '@shared/types'
+import { hydrateNoteBody, storeNoteBody } from '../db/note-bodies'
+import { NOTE_COLUMNS, NOTE_COLUMNS_FULL, toNote, toNoteSummary, type NoteRow } from '../db/rows'
 import { FTS_NOTE_MATCH_SQL } from '../db/fts'
 import { buildNoteDerivedStatements, LINK_TARGET_SUBQUERY } from '../db/writes'
 import type { Env } from '../env'
@@ -33,7 +34,7 @@ export async function createMcpNote(
     content?: string
     folderId?: string | null
   },
-): Promise<Note> {
+): Promise<NoteSummary> {
   const id = input.noteId ?? newId()
   if (!isValidId(id)) throw ApiError.badRequest('note_id must be a valid Inkstone note id')
   return runIdempotent({
@@ -45,7 +46,7 @@ export async function createMcpNote(
     recovery: { noteId: id },
     recover: async (recovery) => {
       const noteId = typeof recovery?.noteId === 'string' ? recovery.noteId : ''
-      return noteId ? loadNoteOrNull(context.env.DB, context.userId, noteId) : null
+      return noteId ? loadNoteSummaryOrNull(context.env.DB, context.userId, noteId) : null
     },
     execute: async () => {
       const content = input.content ?? ''
@@ -61,11 +62,12 @@ export async function createMcpNote(
         .first<{ user_id: string }>()
       if (collision) throw ApiError.conflict('This note id is already in use')
 
+      const body = await storeNoteBody(context.env, content)
       const insert = context.env.DB.prepare(
-        `INSERT INTO notes (id, user_id, folder_id, title, content, excerpt, rev, word_count, char_count,
+        `INSERT INTO notes (id, user_id, folder_id, title, content, content_key, excerpt, rev, word_count, char_count,
            is_pinned, is_starred, is_archived, position, content_hash, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8, 0, 0, 0, ?9, ?10, ?11, ?11)`,
-      ).bind(id, context.userId, folderId, title, content, excerpt, words, chars, now, hash, now)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, ?9, 0, 0, 0, ?10, ?11, ?12, ?12)`,
+      ).bind(id, context.userId, folderId, title, body.content, body.content_key, excerpt, words, chars, now, hash, now)
       const derived = buildNoteDerivedStatements({
         db: context.env.DB,
         userId: context.userId,
@@ -85,7 +87,7 @@ export async function createMcpNote(
             WHERE id = ?2 AND user_id = ?1 AND rev = 1 AND content_hash = ?4)`,
       ).bind(context.userId, id, now, hash)
       await context.env.DB.batch([insert, ...derived, change])
-      const note = await loadNote(context.env.DB, context.userId, id)
+      const note = await loadNoteSummary(context.env.DB, context.userId, id)
       await enqueueNoteIndex(context.env.DB, context.userId, id, 'embed')
       await afterMutation(context)
       return note
@@ -105,7 +107,7 @@ export async function editMcpNote(
     section?: string
     title?: string
   },
-): Promise<Note> {
+): Promise<NoteSummary> {
   return runIdempotent({
     db: context.env.DB,
     userId: context.userId,
@@ -114,7 +116,7 @@ export async function editMcpNote(
     request: input,
     recovery: { noteId: input.noteId, expectedRev: input.expectedRev },
     execute: async () => {
-      const current = await loadNoteRow(context.env.DB, context.userId, input.noteId)
+      const current = await loadNoteRow(context.env, context.userId, input.noteId)
       assertExpectedRevision(current, input.expectedRev)
       if (current.deleted_at !== null) throw ApiError.notFound('The note is in the trash')
       const content = applyEdit(current.content, input)
@@ -137,7 +139,7 @@ export async function organizeMcpNote(
     archived?: boolean
     pinned?: boolean
   },
-): Promise<Note> {
+): Promise<NoteSummary> {
   return runIdempotent({
     db: context.env.DB,
     userId: context.userId,
@@ -146,7 +148,7 @@ export async function organizeMcpNote(
     request: input,
     recovery: { noteId: input.noteId, expectedRev: input.expectedRev },
     execute: async () => {
-      const current = await loadNoteRow(context.env.DB, context.userId, input.noteId)
+      const current = await loadNoteRow(context.env, context.userId, input.noteId)
       assertExpectedRevision(current, input.expectedRev)
       if (current.deleted_at !== null) throw ApiError.notFound('The note is in the trash')
       return patchNote(context, current, {
@@ -162,7 +164,7 @@ export async function organizeMcpNote(
 export async function trashMcpNote(
   context: McpWriteContext,
   input: { operationId: string; noteId: string; expectedRev: number },
-): Promise<Note> {
+): Promise<NoteSummary> {
   return runIdempotent({
     db: context.env.DB,
     userId: context.userId,
@@ -171,7 +173,7 @@ export async function trashMcpNote(
     request: input,
     recovery: { noteId: input.noteId, expectedRev: input.expectedRev },
     execute: async () => {
-      const row = await loadNoteRow(context.env.DB, context.userId, input.noteId)
+      const row = await loadNoteRow(context.env, context.userId, input.noteId)
       assertExpectedRevision(row, input.expectedRev)
       if (row.deleted_at !== null) throw ApiError.notFound('The note is already in the trash')
       const now = Math.max(Date.now(), row.updated_at + 1)
@@ -207,10 +209,10 @@ export async function trashMcpNote(
       const [updated] = await context.env.DB.batch(statements)
       if (!updated?.meta.changes) {
         throw ApiError.conflict('This note was modified elsewhere', {
-          server: await loadNote(context.env.DB, context.userId, row.id),
+          server: toNote(await loadNoteRow(context.env, context.userId, row.id)),
         })
       }
-      const note = await loadNote(context.env.DB, context.userId, row.id)
+      const note = await loadNoteSummary(context.env.DB, context.userId, row.id)
       await afterMutation(context)
       return note
     },
@@ -220,7 +222,7 @@ export async function trashMcpNote(
 export async function restoreMcpNote(
   context: McpWriteContext,
   input: { operationId: string; noteId: string; expectedRev: number },
-): Promise<Note> {
+): Promise<NoteSummary> {
   return runIdempotent({
     db: context.env.DB,
     userId: context.userId,
@@ -229,7 +231,7 @@ export async function restoreMcpNote(
     request: input,
     recovery: { noteId: input.noteId, expectedRev: input.expectedRev },
     execute: async () => {
-      const row = await loadNoteRow(context.env.DB, context.userId, input.noteId)
+      const row = await loadNoteRow(context.env, context.userId, input.noteId)
       assertExpectedRevision(row, input.expectedRev)
       if (row.deleted_at === null) throw ApiError.badRequest('The note is not in the trash')
       const now = Math.max(Date.now(), row.updated_at + 1)
@@ -259,10 +261,10 @@ export async function restoreMcpNote(
       const [updated] = await context.env.DB.batch([update, ...derived, change])
       if (!updated?.meta.changes) {
         throw ApiError.conflict('This note was modified elsewhere', {
-          server: await loadNote(context.env.DB, context.userId, row.id),
+          server: toNote(await loadNoteRow(context.env, context.userId, row.id)),
         })
       }
-      const note = await loadNote(context.env.DB, context.userId, row.id)
+      const note = await loadNoteSummary(context.env.DB, context.userId, row.id)
       await enqueueNoteIndex(context.env.DB, context.userId, row.id, 'embed')
       await afterMutation(context)
       return note
@@ -281,7 +283,7 @@ async function patchNote(
     isStarred?: boolean
     isArchived?: boolean
   },
-): Promise<Note> {
+): Promise<NoteSummary> {
   const now = Math.max(Date.now(), row.updated_at + 1)
   const sets: string[] = []
   const binds: unknown[] = []
@@ -299,7 +301,9 @@ async function patchNote(
       newContent = patch.content
       newTitle = patch.title === undefined ? row.title : resolveTitle(patch.title)
       const { words, chars } = countText(patch.content)
-      push(sets, binds, 'content', patch.content)
+      const body = await storeNoteBody(context.env, patch.content)
+      push(sets, binds, 'content', body.content)
+      push(sets, binds, 'content_key', body.content_key)
       push(sets, binds, 'content_hash', hash)
       push(sets, binds, 'title', newTitle)
       push(sets, binds, 'excerpt', deriveExcerpt(patch.content))
@@ -316,7 +320,7 @@ async function patchNote(
   if (patch.isPinned !== undefined && Number(patch.isPinned) !== row.is_pinned) push(sets, binds, 'is_pinned', patch.isPinned ? 1 : 0)
   if (patch.isStarred !== undefined && Number(patch.isStarred) !== row.is_starred) push(sets, binds, 'is_starred', patch.isStarred ? 1 : 0)
   if (patch.isArchived !== undefined && Number(patch.isArchived) !== row.is_archived) push(sets, binds, 'is_archived', patch.isArchived ? 1 : 0)
-  if (!sets.length) return toNote(row)
+  if (!sets.length) return toNoteSummary(row)
 
   push(sets, binds, 'updated_at', now)
   const nextRev = row.rev + 1
@@ -386,10 +390,10 @@ async function patchNote(
   const [updated] = await context.env.DB.batch(statements)
   if (!updated?.meta.changes) {
     throw ApiError.conflict('This note was modified elsewhere', {
-      server: await loadNote(context.env.DB, context.userId, row.id),
+      server: toNote(await loadNoteRow(context.env, context.userId, row.id)),
     })
   }
-  const note = await loadNote(context.env.DB, context.userId, row.id)
+  const note = await loadNoteSummary(context.env.DB, context.userId, row.id)
   if (contentChanged || newTitle !== row.title) {
     await enqueueNoteIndex(context.env.DB, context.userId, row.id, 'embed')
   }
@@ -446,23 +450,25 @@ async function afterMutation(context: McpWriteContext): Promise<void> {
   )
 }
 
-async function loadNote(db: D1Database, userId: string, id: string): Promise<Note> {
-  return toNote(await loadNoteRow(db, userId, id))
+async function loadNoteSummary(db: D1Database, userId: string, id: string): Promise<NoteSummary> {
+  const note = await loadNoteSummaryOrNull(db, userId, id)
+  if (!note) throw ApiError.notFound('Note not found')
+  return note
 }
 
-async function loadNoteOrNull(db: D1Database, userId: string, id: string): Promise<Note | null> {
+async function loadNoteSummaryOrNull(db: D1Database, userId: string, id: string): Promise<NoteSummary | null> {
   const row = await db.prepare(
-    `SELECT ${NOTE_COLUMNS_FULL} FROM notes n WHERE n.id = ?1 AND n.user_id = ?2`,
+    `SELECT ${NOTE_COLUMNS} FROM notes n WHERE n.id = ?1 AND n.user_id = ?2`,
   ).bind(id, userId).first<NoteRow>()
-  return row ? toNote(row) : null
+  return row ? toNoteSummary(row) : null
 }
 
-async function loadNoteRow(db: D1Database, userId: string, id: string): Promise<NoteRow> {
-  const row = await db.prepare(
+async function loadNoteRow(env: Env, userId: string, id: string): Promise<NoteRow> {
+  const row = await env.DB.prepare(
     `SELECT ${NOTE_COLUMNS_FULL} FROM notes n WHERE n.id = ?1 AND n.user_id = ?2`,
   ).bind(id, userId).first<NoteRow>()
   if (!row) throw ApiError.notFound('Note not found')
-  return row
+  return hydrateNoteBody(env, row)
 }
 
 function assertExpectedRevision(row: NoteRow, expectedRev: number): void {

@@ -30,9 +30,9 @@ mise exec node@24 -- npm run dev
 
 With nvm, run `nvm install`, `nvm use`, `npm ci`, and `npm run test:local`.
 
-`test:local` runs i18n checks, comment checks, the complete unit suite, and production builds for the demo, KV, and R2 configurations. It then starts a fresh ephemeral Worker on an unused loopback port for each attachment backend, runs the complete API end-to-end suite, and stops the Worker. It does not use the normal local database or deploy to Cloudflare.
+`test:local` runs i18n checks, comment checks, the complete unit suite, and production builds for the demo, KV, and R2 configurations. It then runs the complete API end-to-end suite on fresh ephemeral Workers with R2 attachments, KV attachments, and optional R2 note bodies. It does not use the normal local database or deploy to Cloudflare.
 
-The interactive development server opens at `http://localhost:7712`. Use `npm run dev:kv` for the KV attachment configuration or `npm run dev:demo` for the browser-only demo.
+The interactive development server opens at `http://localhost:7712`. Use `npm run dev:kv` for KV attachments, `npm run dev:body-r2` for R2 note bodies, or `npm run dev:demo` for the browser-only demo.
 
 Remote Workers AI, external backup services, and production Cloudflare deployment require their own credentials and acceptance tests. Local verification covers the application's fallback behavior when the optional AI binding is absent.
 

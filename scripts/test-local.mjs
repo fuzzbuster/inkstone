@@ -65,7 +65,7 @@ try {
   for (const script of ['i18n:check', 'comments:check', 'test:unit', 'build:demo', 'build:kv', 'build']) {
     await run(script)
   }
-  for (const script of ['dev', 'dev:kv']) {
+  for (const script of ['dev', 'dev:kv', 'dev:body-r2']) {
     const socket = createServer()
     await new Promise((resolve, reject) => {
       socket.once('error', reject)
@@ -97,7 +97,7 @@ try {
       await stopServer()
     }
   }
-  console.log('\nLocal verification passed for R2, KV, and the browser-only demo build.')
+  console.log('\nLocal verification passed for R2 and KV attachments, optional R2 note bodies, and the browser-only demo build.')
 } catch (error) {
   console.error(error)
   process.exitCode = 1

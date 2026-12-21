@@ -8,6 +8,7 @@ export interface NoteRow {
   folder_id: string | null
   title: string
   content: string
+  content_key?: string | null
   excerpt: string
   rev: number
   word_count: number
@@ -125,4 +126,4 @@ export const NOTE_COLUMNS = `n.id, n.user_id, n.folder_id, n.title, n.excerpt, n
      JOIN tags t ON t.id = nt.tag_id
     WHERE nt.note_id = n.id AND t.user_id = n.user_id) AS tag_names`
 
-export const NOTE_COLUMNS_FULL = `${NOTE_COLUMNS}, n.content`
+export const NOTE_COLUMNS_FULL = `${NOTE_COLUMNS}, n.content, n.content_key`

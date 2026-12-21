@@ -4,6 +4,7 @@ import { countText, deriveExcerpt, replaceTagInContent } from '@shared/markdown-
 import { organizerColorOrNull } from '@shared/organizer-colors'
 import { utf8ByteLength } from '@shared/text-utils'
 import type { AppBindings } from '../env'
+import { readNoteBody, storeNoteBody } from '../db/note-bodies'
 import { toTag, type TagRow } from '../db/rows'
 import { buildNoteDerivedStatements } from '../db/writes'
 import { sha256Hex } from '../lib/encoding'
@@ -314,24 +315,18 @@ export async function rewriteTagInNotes(
     let complete = false
     for (let attempt = 0; attempt < 5; attempt++) {
       const note = await env.DB.prepare(
-        `SELECT id, title, content, rev, updated_at, deleted_at
+        `SELECT id, title, content, content_key, rev, updated_at, deleted_at
            FROM notes WHERE id = ?1 AND user_id = ?2`,
       )
         .bind(candidate.id, userId)
-        .first<{
-          id: string
-          title: string
-          content: string
-          rev: number
-          updated_at: number
-          deleted_at: number | null
-        }>()
+        .first<TagRewriteNote>()
       if (!note) {
         complete = true
         break
       }
-      const content = replaceTagInContent(note.content, from, to)
-      if (content === note.content) {
+      const previousContent = await readNoteBody(env, note)
+      const content = replaceTagInContent(previousContent, from, to)
+      if (content === previousContent) {
         complete = true
         break
       }
@@ -345,13 +340,15 @@ export async function rewriteTagInNotes(
         WHERE id = ?1 AND user_id = ?2 AND rev = ?3
           AND content_hash = ?4 AND title = ?5 AND updated_at = ?6)`
       const mutationValues = [note.id, userId, nextRev, hash, title, now] as const
+      const body = await storeNoteBody(env, content)
       const update = env.DB.prepare(
-        `UPDATE notes SET title = ?1, content = ?2, excerpt = ?3, word_count = ?4, char_count = ?5,
-           content_hash = ?6, rev = ?7, updated_at = ?8
-          WHERE id = ?9 AND user_id = ?10 AND rev = ?11`,
+        `UPDATE notes SET title = ?1, content = ?2, content_key = ?3, excerpt = ?4,
+           word_count = ?5, char_count = ?6, content_hash = ?7, rev = ?8, updated_at = ?9
+          WHERE id = ?10 AND user_id = ?11 AND rev = ?12`,
       ).bind(
         title,
-        content,
+        body.content,
+        body.content_key,
         deriveExcerpt(content),
         words,
         chars,
@@ -371,8 +368,8 @@ export async function rewriteTagInNotes(
         note.id,
         userId,
         note.title,
-        note.content,
-        utf8ByteLength(note.content),
+        previousContent,
+        utf8ByteLength(previousContent),
         now,
         ...mutationValues,
       )
@@ -409,7 +406,7 @@ export async function rewriteTagInNotes(
       const [updated] = await env.DB.batch(statements)
       if (updated?.meta.changes) {
         rewritten++
-        rewrittenNotes.push({ note, nextRev, updatedAt: now })
+        rewrittenNotes.push({ note, previousContent, nextRev, updatedAt: now })
         complete = true
         break
       }
@@ -432,15 +429,19 @@ export async function rewriteTagInNotes(
   }
 }
 
+interface TagRewriteNote {
+  id: string
+  title: string
+  content: string
+  content_key: string | null
+  rev: number
+  updated_at: number
+  deleted_at: number | null
+}
+
 interface RewrittenTagNote {
-  note: {
-    id: string
-    title: string
-    content: string
-    rev: number
-    updated_at: number
-    deleted_at: number | null
-  }
+  note: TagRewriteNote
+  previousContent: string
   nextRev: number
   updatedAt: number
 }
@@ -452,16 +453,17 @@ async function rollbackTagRewrites(
   rewrittenNotes: readonly RewrittenTagNote[],
 ): Promise<void> {
   for (const rewritten of [...rewrittenNotes].reverse()) {
-    const { note, nextRev, updatedAt } = rewritten
-    const hash = await sha256Hex(note.content)
-    const { words, chars } = countText(note.content)
+    const { note, previousContent, nextRev, updatedAt } = rewritten
+    const hash = await sha256Hex(previousContent)
+    const { words, chars } = countText(previousContent)
     const update = env.DB.prepare(
-      `UPDATE notes SET content = ?1, excerpt = ?2, word_count = ?3, char_count = ?4,
-         content_hash = ?5, rev = ?6, updated_at = ?7
-        WHERE id = ?8 AND user_id = ?9 AND rev = ?10 AND updated_at = ?11`,
+      `UPDATE notes SET content = ?1, content_key = ?2, excerpt = ?3, word_count = ?4, char_count = ?5,
+         content_hash = ?6, rev = ?7, updated_at = ?8
+        WHERE id = ?9 AND user_id = ?10 AND rev = ?11 AND updated_at = ?12`,
     ).bind(
       note.content,
-      deriveExcerpt(note.content),
+      note.content_key,
+      deriveExcerpt(previousContent),
       words,
       chars,
       hash,
@@ -479,7 +481,7 @@ async function rollbackTagRewrites(
         userId,
         noteId: note.id,
         title: note.title,
-        content: note.content,
+        content: previousContent,
         ftsEnabled,
         expectedRev: note.rev,
         expectedContentHash: hash,

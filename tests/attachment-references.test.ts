@@ -11,10 +11,10 @@ let db: D1Database
 beforeEach(() => {
   sqlite = new DatabaseSync(':memory:')
   sqlite.exec(`
-    CREATE TABLE notes (id TEXT PRIMARY KEY, user_id TEXT, content TEXT);
+    CREATE TABLE notes (id TEXT PRIMARY KEY, user_id TEXT, content TEXT, content_key TEXT);
     CREATE TABLE note_versions (id TEXT PRIMARY KEY, user_id TEXT, content TEXT);
   `)
-  sqlite.prepare('INSERT INTO notes VALUES (?, ?, ?)')
+  sqlite.prepare('INSERT INTO notes (id, user_id, content) VALUES (?, ?, ?)')
     .run('note', 'user', `![current](/api/files/${currentId})`)
   sqlite.prepare('INSERT INTO note_versions VALUES (?, ?, ?)')
     .run('version', 'user', `![old](/api/files/${historicalId})`)
@@ -37,6 +37,12 @@ beforeEach(() => {
 })
 
 afterEach(() => sqlite.close())
+
+it('counts references in R2 note projections without reading the body', async () => {
+  sqlite.prepare('INSERT INTO notes (id, user_id, content, content_key) VALUES (?, ?, ?, ?)')
+    .run('external', 'user', JSON.stringify([currentId]), 'remote-object')
+  expect((await collectAttachmentReferences(db, 'user')).get(currentId)).toBe(2)
+})
 
 it('protects attachments referenced only by retained versions and isolates users', async () => {
   const references = await collectAttachmentReferences(db, 'user')

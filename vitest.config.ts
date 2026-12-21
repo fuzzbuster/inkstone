@@ -14,6 +14,8 @@ const nodeTests = [
   'tests/export-lease.test.ts',
   'tests/image-attachment-routes.test.ts',
   'tests/note-content-limit.test.ts',
+  'tests/note-body-search.test.ts',
+  'tests/note-body-storage.test.ts',
   'tests/oauth-request.test.ts',
 ]
 

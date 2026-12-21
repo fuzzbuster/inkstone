@@ -1,6 +1,7 @@
 import { slugifyHeading } from '@shared/markdown-utils'
 import { sliceText, truncateText } from '@shared/text-utils'
 import type { Note } from '@shared/types'
+import { hydrateNoteBody } from '../db/note-bodies'
 import { NOTE_COLUMNS, NOTE_COLUMNS_FULL, toNote, toNoteSummary, type NoteRow } from '../db/rows'
 import type { Env } from '../env'
 import { ApiError } from '../lib/errors'
@@ -18,6 +19,8 @@ const READ_DEFAULT_CHARS = 12_000
 const READ_MAX_CHARS = 40_000
 const SEARCH_CANDIDATES = 40
 const HYBRID_CANDIDATES = 24
+
+type RetrievalEnvironment = Pick<Env, 'DB' | 'NOTE_BODIES'>
 
 export type McpSearchMode = 'auto' | 'lexical' | 'semantic' | 'hybrid'
 
@@ -65,7 +68,7 @@ export async function searchMcpNotes(
   const mode = options.mode ?? 'auto'
   const lexicalQuery = composeLexicalQuery(options)
   const { results: lexical } = await searchUserNotes(
-    env.DB, userId, lexicalQuery, SEARCH_CANDIDATES, ftsEnabled,
+    env, userId, lexicalQuery, SEARCH_CANDIDATES, ftsEnabled,
   )
   const lexicalHits: LexicalHit[] = lexical.map((hit) => ({
     id: hit.note.id,
@@ -158,18 +161,18 @@ function isLexicalHit(hit: LexicalHit | SemanticHit): hit is LexicalHit {
   return 'snippet' in hit
 }
 
-export async function loadMcpNote(db: D1Database, userId: string, id: string): Promise<Note> {
+export async function loadMcpNote(env: RetrievalEnvironment, userId: string, id: string): Promise<Note> {
   const noteId = normalizeNoteId(id)
-  const row = await db.prepare(
+  const row = await env.DB.prepare(
     `SELECT ${NOTE_COLUMNS_FULL} FROM notes n
       WHERE n.id = ?1 AND n.user_id = ?2 AND n.deleted_at IS NULL`,
   ).bind(noteId, userId).first<NoteRow>()
   if (!row) throw ApiError.notFound('Note not found')
-  return toNote(row)
+  return toNote(await hydrateNoteBody(env, row))
 }
 
 export async function fetchMcpNote(
-  db: D1Database,
+  env: RetrievalEnvironment,
   userId: string,
   origin: string,
   id: string,
@@ -180,7 +183,7 @@ export async function fetchMcpNote(
   url: string
   metadata: Record<string, unknown>
 }> {
-  const note = await loadMcpNote(db, userId, id)
+  const note = await loadMcpNote(env, userId, id)
   const truncated = note.content.length > FETCH_MAX_CHARS
   const text = truncated
     ? `${sliceText(note.content, 0, FETCH_MAX_CHARS)}\n\n[Content truncated. Call read_note with note_id and cursor "${FETCH_MAX_CHARS}" to continue.]`
@@ -205,7 +208,7 @@ export async function fetchMcpNote(
 }
 
 export async function readMcpNote(
-  db: D1Database,
+  env: RetrievalEnvironment,
   userId: string,
   origin: string,
   input: {
@@ -217,7 +220,7 @@ export async function readMcpNote(
     endLine?: number
   },
 ): Promise<Record<string, unknown>> {
-  const note = await loadMcpNote(db, userId, input.noteId)
+  const note = await loadMcpNote(env, userId, input.noteId)
   const outline = buildOutline(note.content)
   let start = parseCursor(input.cursor)
   let end = note.content.length
@@ -262,13 +265,14 @@ export async function readMcpNote(
 }
 
 export async function getMcpNoteContext(
-  db: D1Database,
+  env: RetrievalEnvironment,
   userId: string,
   origin: string,
   noteId: string,
   limit = 20,
 ): Promise<Record<string, unknown>> {
-  const note = await loadMcpNote(db, userId, noteId)
+  const db = env.DB
+  const note = await loadMcpNote(env, userId, noteId)
   const capped = Math.max(1, Math.min(30, limit))
   const { results: outgoing } = await db.prepare(
     `SELECT l.target_title AS referenced_title, n.id, n.title, n.excerpt, n.updated_at

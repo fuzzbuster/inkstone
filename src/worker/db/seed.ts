@@ -5,6 +5,7 @@ import type { Env } from '../env'
 import { newId } from '../lib/id'
 import { sha256Hex } from '../lib/encoding'
 import { initializeDatabase } from './schema'
+import { storeNoteBody } from './note-bodies'
 import { buildNoteDerivedStatements, changeStatement } from './writes'
 
 export async function seedWorkspace(
@@ -22,21 +23,23 @@ export async function seedWorkspace(
       const excerpt = deriveExcerpt(content)
       const { words, chars } = countText(content)
       const hash = await sha256Hex(content)
-      return { id, content, title, excerpt, words, chars, hash, createdAt, position: 1000 - index }
+      const stored = await storeNoteBody(env, content)
+      return { id, content, stored, title, excerpt, words, chars, hash, createdAt, position: 1000 - index }
     }),
   )
   const statements: D1PreparedStatement[] = []
   for (const note of notes) {
     statements.push(
       env.DB.prepare(
-        `INSERT INTO notes (id, user_id, folder_id, title, content, excerpt, rev, word_count, char_count,
+        `INSERT INTO notes (id, user_id, folder_id, title, content, content_key, excerpt, rev, word_count, char_count,
            is_pinned, is_starred, is_archived, position, content_hash, created_at, updated_at)
-         VALUES (?1, ?2, NULL, ?3, ?4, ?5, 1, ?6, ?7, 1, 1, 0, ?8, ?9, ?10, ?10)`,
+         VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, 1, ?7, ?8, 1, 1, 0, ?9, ?10, ?11, ?11)`,
       ).bind(
         note.id,
         userId,
         note.title,
-        note.content,
+        note.stored.content,
+        note.stored.content_key,
         note.excerpt,
         note.words,
         note.chars,

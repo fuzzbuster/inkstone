@@ -60,6 +60,7 @@ export const SCHEMA_STATEMENTS: readonly string[] = [
     title TEXT NOT NULL DEFAULT '',
     title_key TEXT NOT NULL DEFAULT '',
     content TEXT NOT NULL DEFAULT '',
+    content_key TEXT,
     excerpt TEXT NOT NULL DEFAULT '',
     rev INTEGER NOT NULL DEFAULT 1,
     word_count INTEGER NOT NULL DEFAULT 0,
@@ -81,6 +82,7 @@ export const SCHEMA_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS idx_notes_title_key
      ON notes(user_id, title_key, deleted_at, created_at, id)`,
   `CREATE INDEX IF NOT EXISTS idx_notes_user_id ON notes(user_id, id)`,
+  `CREATE INDEX IF NOT EXISTS idx_notes_content_key ON notes(content_key, id)`,
 
   `CREATE TABLE IF NOT EXISTS tags (
     id TEXT PRIMARY KEY,
@@ -537,6 +539,11 @@ const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
     version: 13,
     statements: [BACKUP_ARCHIVES_TABLE, BACKUP_ARCHIVES_INDEX],
   },
+  {
+    version: 14,
+    skipIfColumnExists: { table: 'notes', column: 'content_key' },
+    statements: [`ALTER TABLE notes ADD COLUMN content_key TEXT`],
+  },
 ]
 
 const FTS_STATEMENT = `CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
@@ -561,7 +568,7 @@ const REQUIRED_COLUMNS: Readonly<Record<string, readonly string[]>> = {
   schema_migrations: ['version', 'applied_at'],
   users: ['id', 'username', 'password_hash', 'login', 'name', 'avatar_url', 'role', 'settings', 'created_at', 'last_seen_at'],
   folders: ['id', 'user_id', 'parent_id', 'name', 'icon', 'color', 'position', 'created_at', 'updated_at', 'deleted_at'],
-  notes: ['id', 'user_id', 'folder_id', 'title', 'title_key', 'content', 'excerpt', 'rev', 'word_count', 'char_count', 'is_pinned', 'is_starred', 'is_archived', 'position', 'content_hash', 'created_at', 'updated_at', 'deleted_at'],
+  notes: ['id', 'user_id', 'folder_id', 'title', 'title_key', 'content', 'content_key', 'excerpt', 'rev', 'word_count', 'char_count', 'is_pinned', 'is_starred', 'is_archived', 'position', 'content_hash', 'created_at', 'updated_at', 'deleted_at'],
   tags: ['id', 'user_id', 'name', 'color', 'is_manual', 'created_at'],
   note_tags: ['note_id', 'tag_id'],
   links: ['source_note_id', 'target_key', 'target_title', 'target_note_id', 'user_id'],
@@ -629,6 +636,7 @@ const REQUIRED_INDEXES = [
   'idx_notes_trash',
   'idx_notes_title_key',
   'idx_notes_user_id',
+  'idx_notes_content_key',
   'idx_tags_unique',
   'idx_tags_name_nocase',
   'idx_note_tags_tag',
@@ -758,7 +766,14 @@ async function applyMigrations(db: D1Database): Promise<void> {
       db.prepare(`INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?1, ?2)`)
         .bind(migration.version, Date.now()),
     )
-    await db.batch(statements)
+    try {
+      await db.batch(statements)
+    } catch (error) {
+      if (!migration.skipIfColumnExists) throw error
+      const alreadyApplied = await db.prepare(`SELECT version FROM schema_migrations WHERE version = ?1`)
+        .bind(migration.version).first()
+      if (!alreadyApplied) throw error
+    }
   }
 }
 

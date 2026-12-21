@@ -86,7 +86,7 @@ export function scheduleFtsDrain(c: Context<AppBindings>, max = 5): void {
     .then(async () => {
       do {
         scheduled.rerun = false
-        await drainFtsQueue(db, userId, scheduled.max, true)
+        await drainFtsQueue(c.env, userId, scheduled.max, true)
       } while (scheduled.rerun)
     })
     .catch(() => {})

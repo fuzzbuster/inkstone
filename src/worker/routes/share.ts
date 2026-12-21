@@ -1,4 +1,5 @@
 import { Hono, type Context } from 'hono'
+import { readNoteBody, type StoredNoteBody } from '../db/note-bodies'
 import { setCookie } from 'hono/cookie'
 import { LIMITS } from '@shared/constants'
 import type { PublicNote, ShareInfo, ShareListItem } from '@shared/types'
@@ -239,7 +240,7 @@ async function readShare(c: Context<AppBindings>, slug: string, format: 'json' |
   }
 
   const note = await c.env.DB.prepare(
-    `SELECT n.title, n.content, n.created_at, n.updated_at, u.name, u.avatar_url
+    `SELECT n.title, n.content, n.content_key, n.created_at, n.updated_at, u.name, u.avatar_url
        FROM shares s
        JOIN notes n ON n.id = s.note_id AND n.user_id = s.user_id
        JOIN users u ON u.id = n.user_id
@@ -248,15 +249,15 @@ async function readShare(c: Context<AppBindings>, slug: string, format: 'json' |
         AND n.deleted_at IS NULL`,
   )
     .bind(slug, share.password_hash, Date.now())
-    .first<{
+    .first<StoredNoteBody & {
       title: string
-      content: string
       created_at: number
       updated_at: number
       name: string
       avatar_url: string
     }>()
   if (!note) throw ApiError.notFound('The shared note is no longer available')
+  const content = await readNoteBody(c.env, note)
 
   if (c.req.method !== 'HEAD') {
     c.executionCtx?.waitUntil(
@@ -264,7 +265,7 @@ async function readShare(c: Context<AppBindings>, slug: string, format: 'json' |
     )
   }
 
-  if (format === 'text') return c.text(note.content)
+  if (format === 'text') return c.text(content)
 
   if (share.password_hash) {
     const expiresAt = Math.min(
@@ -283,7 +284,7 @@ async function readShare(c: Context<AppBindings>, slug: string, format: 'json' |
 
   const publicNote: PublicNote = {
     title: note.title,
-    content: note.content,
+    content,
     createdAt: note.created_at,
     updatedAt: note.updated_at,
     author: { name: note.name, avatarUrl: note.avatar_url },

@@ -11,7 +11,8 @@ import type {
   SortOrder,
   ViewKind,
 } from '@shared/types'
-import type { AppBindings } from '../env'
+import type { AppBindings, Env } from '../env'
+import { hydrateNoteBody, readNoteBody, storeNoteBody, type StoredNoteBody } from '../db/note-bodies'
 import { NOTE_COLUMNS, NOTE_COLUMNS_FULL, splitTags, toNote, toNoteSummary, type NoteRow } from '../db/rows'
 import {
   buildNoteDerivedStatements,
@@ -251,7 +252,7 @@ notesRoutes.post('/trash/empty', async (c) => {
 
 
 notesRoutes.get('/:id', async (c) => {
-  const note = await loadNote(c.env.DB, c.get('userId'), c.req.param('id'))
+  const note = await loadNote(c.env, c.get('userId'), c.req.param('id'))
   return c.json(note)
 })
 
@@ -285,7 +286,7 @@ notesRoutes.post('/', async (c) => {
     )
       .bind(id, userId)
       .first<NoteRow>()
-    if (existing) return c.json(toNote(existing))
+    if (existing) return c.json(toNote(await hydrateNoteBody(c.env, existing)))
     const collision = await c.env.DB.prepare(`SELECT user_id FROM notes WHERE id = ?1`)
       .bind(id)
       .first<{ user_id: string }>()
@@ -297,13 +298,15 @@ notesRoutes.post('/', async (c) => {
   const { words, chars } = countText(content)
   const hash = await sha256Hex(content)
   const folderId = await resolveFolderId(c.env.DB, userId, body.folderId ?? null)
+  const stored = await storeNoteBody(c.env, content)
 
   const insert = c.env.DB.prepare(
-    `INSERT OR IGNORE INTO notes (id, user_id, folder_id, title, content, excerpt, rev, word_count, char_count,
+    `INSERT OR IGNORE INTO notes (id, user_id, folder_id, title, content, content_key, excerpt, rev, word_count, char_count,
        is_pinned, is_starred, is_archived, position, content_hash, created_at, updated_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8, 0, ?9, 0, ?10, ?11, ?12, ?12)`,
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, ?9, 0, ?10, 0, ?11, ?12, ?13, ?13)`,
   )
-    .bind(id, userId, folderId, title, content, excerpt, words, chars, body.isStarred ? 1 : 0, now, hash, now)
+    .bind(id, userId, folderId, title, stored.content, stored.content_key,
+      excerpt, words, chars, body.isStarred ? 1 : 0, now, hash, now)
   const derived = buildNoteDerivedStatements({
     db: c.env.DB,
     userId,
@@ -337,7 +340,7 @@ notesRoutes.post('/', async (c) => {
     await enqueueNoteIndex(c.env.DB, userId, id, 'embed')
     scheduleFtsDrain(c)
   }
-  const note = toNote(created)
+  const note = toNote(await hydrateNoteBody(c.env, created))
   return c.json(note, insertResult?.meta.changes ? 201 : 200)
 })
 
@@ -347,12 +350,12 @@ notesRoutes.patch('/:id', async (c) => {
   const { ftsEnabled } = c.get('database')
   const body = await readJson<PatchNoteBody>(c, JSON_BODY_LIMITS.note)
 
-  const row = await c.env.DB.prepare(
+  const storedRow = await c.env.DB.prepare(
     `SELECT ${NOTE_COLUMNS_FULL} FROM notes n WHERE n.id = ?1 AND n.user_id = ?2`,
   )
     .bind(id, userId)
     .first<NoteRow>()
-  if (!row) {
+  if (!storedRow) {
     const deletion = await c.env.DB.prepare(
       `SELECT MAX(seq) AS seq FROM changes
         WHERE user_id = ?1 AND entity = 'note' AND entity_id = ?2 AND op = 'delete'`,
@@ -365,6 +368,7 @@ notesRoutes.patch('/:id', async (c) => {
   if (!Number.isInteger(body.rev) || body.rev < 1) {
     throw ApiError.badRequest('rev must be a positive integer')
   }
+  const row = await hydrateNoteBody(c.env, storedRow)
   if (body.rev !== row.rev) {
     throw ApiError.conflict('This note was modified elsewhere', { server: toNote(row) })
   }
@@ -407,7 +411,9 @@ notesRoutes.patch('/:id', async (c) => {
       newContent = body.content
       newTitle = resolvedTitle
       const { words, chars } = countText(body.content)
-      push(sets, binds, 'content', body.content)
+      const stored = await storeNoteBody(c.env, body.content)
+      push(sets, binds, 'content', stored.content)
+      push(sets, binds, 'content_key', stored.content_key)
       push(sets, binds, 'content_hash', hash)
       push(sets, binds, 'title', newTitle)
       push(sets, binds, 'excerpt', deriveExcerpt(body.content))
@@ -516,7 +522,7 @@ notesRoutes.patch('/:id', async (c) => {
   const results = await c.env.DB.batch(statements)
   const updateResult = results[0]
   if (!updateResult?.meta.changes) {
-    const current = await loadNote(c.env.DB, userId, id)
+    const current = await loadNote(c.env, userId, id)
     throw ApiError.conflict('This note was modified elsewhere', { server: current })
   }
   const changeResult = results.at(-1) as D1Result<{ seq: number }> | undefined
@@ -534,7 +540,7 @@ notesRoutes.patch('/:id', async (c) => {
     ).first<{ found: number }>()
     if (!ambiguous) {
       const rewrite = await rewriteInboundWikiLinks(
-        c.env.DB,
+        c.env,
         userId,
         id,
         row.title,
@@ -568,7 +574,7 @@ notesRoutes.patch('/:id', async (c) => {
     scheduleFtsDrain(c)
   }
   const nextTags = contentChanged ? (derivedTags ?? extractTags(newContent)) : null
-  return c.json(toNote(applyPatchRow(row, sets, binds, nextTags)))
+  return c.json(toNote({ ...applyPatchRow(row, sets, binds, nextTags), content: newContent }))
 })
 
 notesRoutes.delete('/:id', async (c) => {
@@ -576,7 +582,7 @@ notesRoutes.delete('/:id', async (c) => {
   const id = c.req.param('id')
   const { ftsEnabled } = c.get('database')
 
-  const row = await loadNoteRow(c.env.DB, userId, id)
+  const row = await loadNoteRow(c.env, userId, id)
   if (row.deleted_at !== null) throw ApiError.notFound('The note does not exist or is in the trash')
   const now = Math.max(Date.now(), row.updated_at + 1)
   const nextRev = row.rev + 1
@@ -620,7 +626,7 @@ notesRoutes.delete('/:id', async (c) => {
   const results = await c.env.DB.batch(statements)
   const updated = results[0]
   if (!updated?.meta.changes) {
-    throw ApiError.conflict('This note was modified elsewhere', { server: await loadNote(c.env.DB, userId, id) })
+    throw ApiError.conflict('This note was modified elsewhere', { server: await loadNote(c.env, userId, id) })
   }
   const changeResult = results.at(-1) as D1Result<{ seq: number }> | undefined
   await broadcastCursor(c, changeResult?.results?.[0]?.seq)
@@ -633,7 +639,7 @@ notesRoutes.post('/:id/restore', async (c) => {
   const userId = c.get('userId')
   const id = c.req.param('id')
   const { ftsEnabled } = c.get('database')
-  const row = await loadNoteRow(c.env.DB, userId, id)
+  const row = await loadNoteRow(c.env, userId, id)
   if (row.deleted_at === null) throw ApiError.badRequest('The note is not in the trash')
 
   const now = Math.max(Date.now(), row.updated_at + 1)
@@ -662,12 +668,12 @@ notesRoutes.post('/:id/restore', async (c) => {
   ).bind(userId, id, now, nextRev)
   const [updated] = await c.env.DB.batch([update, ...derived, change])
   if (!updated?.meta.changes) {
-    throw ApiError.conflict('This note was modified elsewhere', { server: await loadNote(c.env.DB, userId, id) })
+    throw ApiError.conflict('This note was modified elsewhere', { server: await loadNote(c.env, userId, id) })
   }
   await broadcastCursor(c)
   await enqueueNoteIndex(c.env.DB, userId, id, 'embed')
   scheduleFtsDrain(c)
-  const note = await loadNote(c.env.DB, userId, id)
+  const note = await loadNote(c.env, userId, id)
   return c.json(note)
 })
 
@@ -675,7 +681,7 @@ notesRoutes.delete('/:id/purge', async (c) => {
   const userId = c.get('userId')
   const id = c.req.param('id')
   const { ftsEnabled } = c.get('database')
-  const row = await loadNoteRow(c.env.DB, userId, id)
+  const row = await loadNoteRow(c.env, userId, id)
   if (row.deleted_at === null) throw ApiError.notFound('The note does not exist or is not in the trash')
   const guard = `EXISTS (SELECT 1 FROM notes
     WHERE id = ?1 AND user_id = ?2 AND rev = ?3 AND deleted_at IS NOT NULL)`
@@ -750,7 +756,7 @@ notesRoutes.delete('/:id/purge', async (c) => {
 notesRoutes.post('/:id/duplicate', async (c) => {
   const userId = c.get('userId')
   const { ftsEnabled } = c.get('database')
-  const source = await loadNoteRow(c.env.DB, userId, c.req.param('id'))
+  const source = await loadNoteRow(c.env, userId, c.req.param('id'))
   const body = c.req.header('Content-Type')?.includes('application/json')
     ? await readJson<{ id?: string }>(c, JSON_BODY_LIMITS.small)
     : {}
@@ -763,7 +769,7 @@ notesRoutes.post('/:id/duplicate', async (c) => {
     const existing = await c.env.DB.prepare(
       `SELECT ${NOTE_COLUMNS_FULL} FROM notes n WHERE n.id = ?1 AND n.user_id = ?2`,
     ).bind(id, userId).first<NoteRow>()
-    if (existing) return c.json(toNote(existing))
+    if (existing) return c.json(toNote(await hydrateNoteBody(c.env, existing)))
     const collision = await c.env.DB.prepare(`SELECT user_id FROM notes WHERE id = ?1`)
       .bind(id)
       .first<{ user_id: string }>()
@@ -773,18 +779,20 @@ notesRoutes.post('/:id/duplicate', async (c) => {
   const title = duplicateNoteTitle(source.title, LIMITS.titleMaxLength)
   const content = source.content
   const hash = await sha256Hex(content)
+  const stored = await storeNoteBody(c.env, content)
 
   const insert = c.env.DB.prepare(
-    `INSERT INTO notes (id, user_id, folder_id, title, content, excerpt, rev, word_count, char_count,
+    `INSERT INTO notes (id, user_id, folder_id, title, content, content_key, excerpt, rev, word_count, char_count,
        is_pinned, is_starred, is_archived, position, content_hash, created_at, updated_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8, 0, 0, ?9, ?10, ?11, ?12, ?12)`,
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, ?9, 0, 0, ?10, ?11, ?12, ?13, ?13)`,
   )
     .bind(
       id,
       userId,
       source.folder_id,
       title,
-      content,
+      stored.content,
+      stored.content_key,
       source.excerpt,
       source.word_count,
       source.char_count,
@@ -812,7 +820,7 @@ notesRoutes.post('/:id/duplicate', async (c) => {
       const existing = await c.env.DB.prepare(
         `SELECT ${NOTE_COLUMNS_FULL} FROM notes n WHERE n.id = ?1 AND n.user_id = ?2`,
       ).bind(id, userId).first<NoteRow>()
-      if (existing) return c.json(toNote(existing))
+      if (existing) return c.json(toNote(await hydrateNoteBody(c.env, existing)))
       const collision = await c.env.DB.prepare(`SELECT user_id FROM notes WHERE id = ?1`)
         .bind(id)
         .first<{ user_id: string }>()
@@ -823,7 +831,7 @@ notesRoutes.post('/:id/duplicate', async (c) => {
   await broadcastCursor(c)
   await enqueueNoteIndex(c.env.DB, userId, id, 'embed')
   scheduleFtsDrain(c)
-  const note = await loadNote(c.env.DB, userId, id)
+  const note = await loadNote(c.env, userId, id)
   return c.json(note, 201)
 })
 
@@ -884,23 +892,25 @@ notesRoutes.post('/:id/versions/:versionId/restore', async (c) => {
     .first<{ title: string; content: string }>()
   if (!version) throw ApiError.notFound('Version not found')
 
-  const current = await loadNoteRow(c.env.DB, userId, id)
+  const current = await loadNoteRow(c.env, userId, id)
   const now = Math.max(Date.now(), current.updated_at + 1)
   const { words, chars } = countText(version.content)
   const title = restoredVersionTitle(version.title)
   const hash = await sha256Hex(version.content)
+  const stored = await storeNoteBody(c.env, version.content)
   const nextRev = current.rev + 1
   const mutationGuard = `EXISTS (SELECT 1 FROM notes
     WHERE id = ?1 AND user_id = ?2 AND rev = ?3
       AND content_hash = ?4 AND title = ?5 AND updated_at = ?6)`
   const mutationValues = [id, userId, nextRev, hash, title, now] as const
   const update = c.env.DB.prepare(
-    `UPDATE notes SET content = ?1, title = ?2, excerpt = ?3, word_count = ?4, char_count = ?5,
-       content_hash = ?6, rev = ?7, updated_at = ?8
-       WHERE id = ?9 AND user_id = ?10 AND rev = ?11`,
+    `UPDATE notes SET content = ?1, content_key = ?2, title = ?3, excerpt = ?4, word_count = ?5, char_count = ?6,
+       content_hash = ?7, rev = ?8, updated_at = ?9
+       WHERE id = ?10 AND user_id = ?11 AND rev = ?12`,
   )
     .bind(
-      version.content,
+      stored.content,
+      stored.content_key,
       title,
       deriveExcerpt(version.content),
       words,
@@ -944,12 +954,12 @@ notesRoutes.post('/:id/versions/:versionId/restore', async (c) => {
   ).bind(userId, id, now, ...mutationValues)
   const [updated] = await c.env.DB.batch([update, snapshot, trimVersions, ...derived, change])
   if (!updated?.meta.changes) {
-    throw ApiError.conflict('This note was modified elsewhere', { server: await loadNote(c.env.DB, userId, id) })
+    throw ApiError.conflict('This note was modified elsewhere', { server: await loadNote(c.env, userId, id) })
   }
   await broadcastCursor(c)
   await enqueueNoteIndex(c.env.DB, userId, id, 'embed')
   scheduleFtsDrain(c)
-  const note = await loadNote(c.env.DB, userId, id)
+  const note = await loadNote(c.env, userId, id)
   return c.json(note)
 })
 
@@ -957,39 +967,41 @@ notesRoutes.post('/:id/versions/:versionId/restore', async (c) => {
 notesRoutes.get('/:id/backlinks', async (c) => {
   const userId = c.get('userId')
   const id = c.req.param('id')
-  const note = await loadNoteRow(c.env.DB, userId, id)
+  const note = await loadNoteRow(c.env, userId, id)
 
   const { results } = await c.env.DB.prepare(
-    `SELECT n.id, n.title, n.content FROM links l
+    `SELECT n.id, n.title, n.content, n.content_key FROM links l
        JOIN notes n ON n.id = l.source_note_id
       WHERE l.user_id = ?1 AND l.target_note_id = ?2
         AND n.deleted_at IS NULL AND n.id != ?2
        ORDER BY n.updated_at DESC LIMIT 50`,
   )
     .bind(userId, id)
-    .all<{ id: string; title: string; content: string }>()
+    .all<StoredNoteBody & { id: string; title: string }>()
 
-  return c.json({
-    backlinks: results.map((r) => ({
+  const backlinks: Array<{ id: string; title: string; context: string }> = []
+  for (const r of results) {
+    backlinks.push({
       id: r.id,
       title: r.title,
-      context: linkContext(r.content, note.title),
-    })),
-  })
+      context: linkContext(await readNoteBody(c.env, r), note.title),
+    })
+  }
+  return c.json({ backlinks })
 })
 
 
-async function loadNote(db: D1Database, userId: string, id: string): Promise<Note> {
-  return toNote(await loadNoteRow(db, userId, id))
+async function loadNote(env: Env, userId: string, id: string): Promise<Note> {
+  return toNote(await loadNoteRow(env, userId, id))
 }
 
-async function loadNoteRow(db: D1Database, userId: string, id: string): Promise<NoteRow> {
-  const row = await db
+async function loadNoteRow(env: Env, userId: string, id: string): Promise<NoteRow> {
+  const row = await env.DB
     .prepare(`SELECT ${NOTE_COLUMNS_FULL} FROM notes n WHERE n.id = ?1 AND n.user_id = ?2`)
     .bind(id, userId)
     .first<NoteRow>()
   if (!row) throw ApiError.notFound('Note not found')
-  return row
+  return hydrateNoteBody(env, row)
 }
 
 function linkContext(content: string, title: string): string {
@@ -1006,13 +1018,14 @@ function linkContext(content: string, title: string): string {
 }
 
 async function rewriteInboundWikiLinks(
-  db: D1Database,
+  env: Env,
   userId: string,
   targetNoteId: string,
   fromTitle: string,
   toTitle: string,
   ftsEnabled: boolean,
 ): Promise<{ rewritten: number; skipped: number }> {
+  const db = env.DB
   const previousKey = normalizeLinkKey(fromTitle)
   const { results: candidates } = await db.prepare(
     `SELECT DISTINCT n.id FROM links l
@@ -1026,12 +1039,11 @@ async function rewriteInboundWikiLinks(
     let complete = false
     for (let attempt = 0; attempt < 5; attempt++) {
       const note = await db.prepare(
-        `SELECT id, title, content, content_hash, rev, updated_at, deleted_at
+        `SELECT id, title, content, content_key, content_hash, rev, updated_at, deleted_at
            FROM notes WHERE id = ?1 AND user_id = ?2`,
-      ).bind(candidate.id, userId).first<{
+      ).bind(candidate.id, userId).first<StoredNoteBody & {
         id: string
         title: string
-        content: string
         content_hash: string
         rev: number
         updated_at: number
@@ -1041,12 +1053,14 @@ async function rewriteInboundWikiLinks(
         complete = true
         break
       }
-      const content = replaceWikiLinkTarget(note.content, fromTitle, toTitle)
-      if (content === note.content) {
+      const previous = await readNoteBody(env, note)
+      const content = replaceWikiLinkTarget(previous, fromTitle, toTitle)
+      if (content === previous) {
         complete = true
         break
       }
       const hash = await sha256Hex(content)
+      const stored = await storeNoteBody(env, content)
       const { words, chars } = countText(content)
       const now = Math.max(Date.now(), note.updated_at + 1)
       const nextRev = note.rev + 1
@@ -1056,16 +1070,16 @@ async function rewriteInboundWikiLinks(
       const guardValues = [note.id, userId, nextRev, hash, note.title, now] as const
       const statements: D1PreparedStatement[] = [
         db.prepare(
-          `UPDATE notes SET content = ?1, excerpt = ?2, word_count = ?3, char_count = ?4,
-             content_hash = ?5, rev = ?6, updated_at = ?7
-            WHERE id = ?8 AND user_id = ?9 AND rev = ?10 AND content_hash = ?11`,
-        ).bind(content, deriveExcerpt(content), words, chars, hash, nextRev, now,
+          `UPDATE notes SET content = ?1, content_key = ?2, excerpt = ?3, word_count = ?4, char_count = ?5,
+             content_hash = ?6, rev = ?7, updated_at = ?8
+            WHERE id = ?9 AND user_id = ?10 AND rev = ?11 AND content_hash = ?12`,
+        ).bind(stored.content, stored.content_key, deriveExcerpt(content), words, chars, hash, nextRev, now,
           note.id, userId, note.rev, note.content_hash),
         db.prepare(
           `INSERT INTO note_versions (id, note_id, user_id, title, content, size, created_at)
            SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE ${shiftSqlPlaceholders(guard, 7)}`,
-        ).bind(newId(), note.id, userId, note.title, note.content,
-          utf8ByteLength(note.content), now, ...guardValues),
+        ).bind(newId(), note.id, userId, note.title, previous,
+          utf8ByteLength(previous), now, ...guardValues),
         db.prepare(
           `DELETE FROM note_versions WHERE note_id = ?1
              AND ${shiftSqlPlaceholders(guard, 1)}
@@ -1120,9 +1134,6 @@ function applyPatchRow(
     const column = sets[index]!.split(' ')[0]!
     const value = binds[index]
     switch (column) {
-      case 'content':
-        next.content = value as string
-        break
       case 'content_hash':
         next.content_hash = value as string
         break

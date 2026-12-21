@@ -71,6 +71,12 @@ Images stay inside the drawing, so Markdown exports and backups are self-contain
 
 Existing databases are upgraded automatically through versioned, idempotent migrations. Keep a current backup before updating any self-hosted deployment. When a newer stable Inkstone release is available, the owner receives a focused reminder without interrupting regular members.
 
+## Save external images
+
+Set the Worker variable `EXTERNAL_IMAGE_IMPORT_ENABLED` to `true` on the deployed Cloudflare Worker. Keep it unset in local workerd, where Cloudflare's outbound IP protections are unavailable. The Worker needs an R2 or KV attachment binding.
+
+Open a note and choose **More actions → Save external images locally**. Inkstone imports up to 12 HTTPS image addresses per action. It stores successful downloads as private attachments and leaves other addresses intact. Export the note as Markdown to download a ZIP with its attachments.
+
 ## Exports and backups
 
 - JSON export preserves legacy structured notebook data for re-import.

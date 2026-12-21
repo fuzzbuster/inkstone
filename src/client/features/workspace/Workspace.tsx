@@ -1,7 +1,7 @@
 import { APP_SHORTCUTS } from '../../lib/shortcuts';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import type { EditorView } from '@codemirror/view';
-import { ArrowLeft, Columns2, Download, Eye, FileCode, FileDown, FileText, FolderClosed, Hash, History, Link as LinkIcon, ListTree, MoreHorizontal, PanelRightClose, Pencil, Plus, Share2, Star, X, } from 'lucide-react';
+import { ArrowLeft, Columns2, Download, Eye, FileCode, FileDown, FileText, FolderClosed, HardDriveDownload, Hash, History, Link as LinkIcon, ListTree, MoreHorizontal, PanelRightClose, Pencil, Plus, Share2, Star, X, } from 'lucide-react';
 import { cn } from '../../lib/cn';
 import { api } from '../../lib/api';
 import { readingMinutes } from '@shared/markdown-utils';
@@ -60,6 +60,7 @@ export function Workspace({ onMobileBack, pane = 'active', grouped = false, }: {
     const loadError = useNotes((s) => note ? s.noteLoadErrors[note.id] : undefined);
     const settings = useSession((s) => s.settings);
     const userId = useSession((s) => s.user?.id);
+    const canLocalizeImages = useSession((s) => s.site?.externalImageImportEnabled === true);
     const updateSettings = useSession((s) => s.updateSettings);
     const editContent = useNotes((s) => s.editContent);
     const editTitle = useNotes((s) => s.editTitle);
@@ -90,6 +91,7 @@ export function Workspace({ onMobileBack, pane = 'active', grouped = false, }: {
     const moreButtonRef = useRef<HTMLButtonElement>(null);
     const exportMenuRef = useRef<HTMLButtonElement>(null);
     const noteId = note?.id;
+    const [localizingImages, setLocalizingImages] = useState(false);
     const [editor, setEditor] = useState<{ view: EditorView; noteId: string } | null>(null);
     const view = editor && editor.noteId === noteId ? editor.view : null;
     const [drawing, setDrawing] = useState<DrawingSession | null>(null);
@@ -383,7 +385,46 @@ export function Workspace({ onMobileBack, pane = 'active', grouped = false, }: {
         { id: 'html', label: t("workspace.export_html"), icon: <FileCode size={13}/>, onSelect: () => void exportNote('html') },
         { id: 'pdf', label: t("workspace.export_pdf"), icon: <FileDown size={13}/>, onSelect: () => void exportNote('pdf') },
     ];
+    const localizeImages = async () => {
+        if (localizingImages)
+            return;
+        setLocalizingImages(true);
+        try {
+            const { localizeExternalImages } = await import('../../lib/markdown/external-images');
+            const result = await localizeExternalImages(
+                content,
+                async (url) => (await api.files.localizeImage(url, note.id)).url,
+                {
+                    read: () => {
+                        const state = useNotes.getState();
+                        if (state.notes[note.id]?.deletedAt === null) return state.contents[note.id];
+                    },
+                    write: (next) => useNotes.getState().editContent(note.id, next),
+                },
+            );
+            toast({
+                title: result.replaced || result.remaining
+                    ? t('workspace.images_localized', { replaced: result.replaced, remaining: result.remaining })
+                    : t('workspace.no_external_images'),
+                tone: result.remaining ? 'warning' : 'success',
+            });
+        }
+        catch (error) {
+            toast({ title: t('workspace.localize_images_failed'), description: String(error), tone: 'danger' });
+        }
+        finally {
+            setLocalizingImages(false);
+        }
+    };
+    const imageItems: MenuItem[] = canLocalizeImages && !standalone && !note.deletedAt ? [{
+        id: 'localize-images',
+        label: t(localizingImages ? 'workspace.localizing_images' : 'workspace.localize_images'),
+        icon: <HardDriveDownload size={13}/>,
+        disabled: localizingImages,
+        onSelect: () => void localizeImages(),
+    }] : [];
     const mobileItems: MenuItem[] = [
+        ...imageItems,
         ...(isMobile ? [
             { id: 'star', label: note.isStarred ? t("common.remove_from_favorites") : t("navigation.favorites"), checked: note.isStarred, onSelect: () => void patchNote(note.id, { isStarred: !note.isStarred }) },
             { id: 'backlinks', label: t("common.backlinks"), checked: backlinksOpen, onSelect: toggleBacklinks },
@@ -564,7 +605,7 @@ export function Workspace({ onMobileBack, pane = 'active', grouped = false, }: {
                 <Share2 size={14}/>
               </IconButton>
             </Tooltip>)}
-          {isMobile && (<Tooltip label={t("common.more_actions")} side="left">
+          {(isMobile || imageItems.length > 0) && (<Tooltip label={t("common.more_actions")} side="left">
               <IconButton ref={moreButtonRef} label={t("common.more_actions")} size="sm" onClick={() => setMoreMenuOpen(true)}>
                 <MoreHorizontal size={16}/>
               </IconButton>
@@ -592,7 +633,7 @@ export function Workspace({ onMobileBack, pane = 'active', grouped = false, }: {
 
       {backlinksOpen && paneActive && <BacklinksPanel noteId={note.id}/>}
 
-      <Menu anchor={moreButtonRef} open={moreMenuOpen} onClose={() => setMoreMenuOpen(false)} items={grouped ? groupedItems : mobileItems} align="end" width={220}/>
+      <Menu anchor={moreButtonRef} open={moreMenuOpen} onClose={() => setMoreMenuOpen(false)} items={grouped ? groupedItems : isMobile ? mobileItems : imageItems} align="end" width={220}/>
       {isMobile && (<Drawer open={mobileOutlineOpen} onClose={() => setMobileOutlineOpen(false)} side="right" width={320} title={t("common.outline")}>
           <Outline headings={headings} scrollerRef={previewScrollerRef} className="max-h-none w-full self-stretch py-3" onSelect={(heading) => {
                 jumpToHeading(heading);

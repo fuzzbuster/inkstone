@@ -914,6 +914,14 @@ console.log('[import atomicity]')
 
 console.log('[protected share attachment]')
 if (noteId) {
+  const importDisabled = await owner.req('POST', '/api/files/localize-image', {
+    noteId, url: 'https://images.example/picture.png',
+  })
+  check(
+    'external image import is disabled on the default local Worker',
+    importDisabled.status === 503 && importDisabled.data?.error?.code === 'external_image_unavailable',
+  )
+
   const streamedOversize = await fetch(BASE + '/api/files', {
     method: 'POST',
     headers: {

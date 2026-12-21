@@ -23,6 +23,8 @@ export interface Env {
 
   PUBLIC_URL?: string
 
+  EXTERNAL_IMAGE_IMPORT_ENABLED?: string
+
   /** Workers AI binding for semantic search; optional so AI search degrades gracefully. */
   AI?: {
     run: <T = unknown>(model: string, inputs: unknown) => Promise<T>

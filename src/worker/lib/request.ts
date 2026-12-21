@@ -129,10 +129,10 @@ async function readTextWithinLimit(
   return new TextDecoder().decode(await readBytesWithinLimit(stream, maxBytes))
 }
 
-async function readBytesWithinLimit(
+export async function readBytesWithinLimit(
   stream: ReadableStream<Uint8Array> | null | undefined,
   maxBytes: number,
-): Promise<Uint8Array> {
+): Promise<Uint8Array<ArrayBuffer>> {
   if (!stream) return new Uint8Array()
 
   const reader = stream.getReader()

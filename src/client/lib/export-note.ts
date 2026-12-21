@@ -51,7 +51,11 @@ export async function exportNoteAsMarkdown(note: { title: string; content: strin
 }
 
 function isLocalFileUrl(url: string): boolean {
-  return URL.parse(url, window.location.origin)?.origin === window.location.origin
+  try {
+    return new URL(url, window.location.origin).origin === window.location.origin
+  } catch {
+    return false
+  }
 }
 
 export async function exportNoteAsHtml(note: { title: string; content: string }, language: string): Promise<void> {

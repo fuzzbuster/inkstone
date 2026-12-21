@@ -8,18 +8,19 @@ import {
   readAttachmentObjectStream,
 } from '../attachments/backend'
 import { drainAttachmentCleanup } from '../attachments/cleanup'
+import { downloadExternalImage, externalImageImportEnabled } from '../attachments/external-image'
 import { collectAttachmentReferences } from '../attachments/references'
 import {
   attachmentCleanupTarget,
   attachmentObjectKey,
   type AttachmentObjectStorage,
 } from '../attachments/keys'
-import { persistAttachmentWithinQuota } from '../attachments/storage'
+import { persistAttachmentWithinQuota, type PersistedAttachment } from '../attachments/storage'
 import type { AppBindings } from '../env'
 import { ApiError } from '../lib/errors'
 import { isValidId, isValidSlug, newId } from '../lib/id'
 import { isInlineSafe } from '../lib/image'
-import { FORM_BODY_LIMITS, readFormDataWithinLimit } from '../lib/request'
+import { FORM_BODY_LIMITS, JSON_BODY_LIMITS, readFormDataWithinLimit, readJson } from '../lib/request'
 import { consumeAttemptBudget, ThrottleError } from '../lib/throttle'
 import { shareAssetCookieName, verifyShareAssetSession } from '../lib/share-asset-session'
 import { requireAuth } from '../middleware/auth'
@@ -113,10 +114,9 @@ async function collectAttachmentIdsThroughBoundary(
 }
 
 
-filesRoutes.post('/', requireAuth, async (c) => {
-  const userId = c.get('userId')
+async function throttleAttachmentUpload(db: D1Database, userId: string): Promise<void> {
   try {
-    await consumeAttemptBudget(c.env.DB, [{
+    await consumeAttemptBudget(db, [{
       key: `attachment-upload:${userId}`,
       maxAttempts: LIMITS.attachmentUploadsPerHour,
       windowMs: 60 * 60 * 1000,
@@ -134,6 +134,24 @@ filesRoutes.post('/', requireAuth, async (c) => {
     throw error
   }
 
+}
+
+async function assertNoteOwned(db: D1Database, userId: string, noteId: string): Promise<void> {
+  const owned = await db.prepare(
+    `SELECT id FROM notes WHERE id = ?1 AND user_id = ?2 AND deleted_at IS NULL`,
+  ).bind(noteId, userId).first<{ id: string }>()
+  if (!owned) throw ApiError.badRequest('The associated note does not exist')
+}
+
+function uploadResult(stored: PersistedAttachment): Attachment {
+  const { id, noteId, filename, mime, size, width, height, createdAt } = stored
+  return { id, noteId, filename, mime, size, width, height, url: `/api/files/${id}`, createdAt }
+}
+
+filesRoutes.post('/', requireAuth, async (c) => {
+  const userId = c.get('userId')
+  await throttleAttachmentUpload(c.env.DB, userId)
+
   const form = await readFormDataWithinLimit(c.req, FORM_BODY_LIMITS.attachment)
 
   const file = form.get('file')
@@ -147,15 +165,7 @@ filesRoutes.post('/', requireAuth, async (c) => {
   const id = newId()
   const rawNoteId = form.get('noteId')
   const noteId = typeof rawNoteId === 'string' && rawNoteId ? rawNoteId.slice(0, 128) : null
-  if (noteId) {
-    const owned = await c.env.DB.prepare(
-      `SELECT id FROM notes WHERE id = ?1 AND user_id = ?2 AND deleted_at IS NULL`,
-    )
-      .bind(noteId, userId)
-      .first<{ id: string }>()
-    if (!owned) throw ApiError.badRequest('The associated note does not exist')
-  }
-  const now = Date.now()
+  if (noteId) await assertNoteOwned(c.env.DB, userId, noteId)
   const stored = await persistAttachmentWithinQuota(c.env, {
     id,
     userId,
@@ -163,21 +173,33 @@ filesRoutes.post('/', requireAuth, async (c) => {
     filename: file.name || 'file',
     reportedMime: file.type,
     bytes,
-    createdAt: now,
+    createdAt: Date.now(),
   })
 
-  const attachment: Attachment = {
-    id,
-    noteId,
-    filename: stored.filename,
-    mime: stored.mime,
-    size: bytes.byteLength,
-    width: stored.width,
-    height: stored.height,
-    url: `/api/files/${id}`,
-    createdAt: now,
+  return c.json(uploadResult(stored), 201)
+})
+
+filesRoutes.post('/localize-image', requireAuth, async (c) => {
+  if (!externalImageImportEnabled(c.env)) {
+    throw new ApiError(503, 'external_image_unavailable', 'External image import is not enabled for this Worker')
   }
-  return c.json(attachment, 201)
+  const userId = c.get('userId')
+  const { url, noteId } = await readJson<{ url?: unknown; noteId?: unknown }>(c, JSON_BODY_LIMITS.small)
+  if (!isValidId(noteId) || typeof url !== 'string' || url.length > 4096) {
+    throw ApiError.badRequest('An image URL and note ID are required')
+  }
+  await throttleAttachmentUpload(c.env.DB, userId)
+  await assertNoteOwned(c.env.DB, userId, noteId)
+  const image = await downloadExternalImage(url)
+  await assertNoteOwned(c.env.DB, userId, noteId)
+  const stored = await persistAttachmentWithinQuota(c.env, {
+    ...image,
+    id: newId(),
+    userId,
+    noteId,
+    createdAt: Date.now(),
+  })
+  return c.json(uploadResult(stored), 201)
 })
 
 

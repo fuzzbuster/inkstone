@@ -28,6 +28,8 @@ export interface SiteInfo {
   attachmentStorage: 'r2' | 'kv' | null
 
   realtimeEnabled: boolean
+
+  externalImageImportEnabled?: boolean
   version: string
 }
 
@@ -594,6 +596,8 @@ export type ApiErrorCode =
   | 'bad_request'
   | 'payload_too_large'
   | 'storage_unavailable'
+  | 'unsupported_media_type'
+  | 'external_image_unavailable'
   | 'internal'
   | 'invalid_username'
   | 'invalid_profile_name'

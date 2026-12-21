@@ -442,7 +442,7 @@ export const insertAdvancedCodeBlock: StateCommand = ({ state, dispatch }) => {
     dispatch(state.update(changes, { scrollIntoView: true, userEvent: 'input.insert' }));
     return true;
 };
-export const insertHorizontalRule: StateCommand = (target) => insertPrefixedBlock('---\n\n', 5)(target);
+export const insertHorizontalRule: StateCommand = (target) => insertPrefixedBlock('***\n\n', 5)(target);
 
 function insertWrappedBlock(open: string, close: string, fallback: string, emptyCursorOffset?: number): StateCommand {
     return ({ state, dispatch }) => {

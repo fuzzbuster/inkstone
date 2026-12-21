@@ -46,7 +46,7 @@ describe('toolbar formatting commands', () => {
     insertHorizontalRule({ state, dispatch: (transaction) => { state = transaction.state } })
     const { html } = renderMarkdown(state.doc.toString())
     expect(html.match(/<hr>/g) ?? []).toHaveLength(dividerCount)
-    expect(html).toContain('<p>')
+    expect(html).toMatch(/<p(?:\s|>)/)
     expect(html).not.toContain('<h2')
   })
 

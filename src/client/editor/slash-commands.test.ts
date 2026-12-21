@@ -42,7 +42,7 @@ describe('slash command completion', () => {
     const option = currentCompletions(view.state).find((item) => item.detail === '/divider')!
     expect(option).toBeDefined()
     expect(acceptCompletion(view)).toBe(true)
-    expect(view.state.doc.toString()).toBe('Paragraph\n\n---\n\n')
+    expect(view.state.doc.toString()).toBe('Paragraph\n\n***\n\n')
     expect(renderMarkdown(view.state.doc.toString()).html).toContain('<hr>')
     expect(undo(view)).toBe(true)
     expect(view.state.doc.toString()).toBe('Paragraph\n/div')

@@ -490,7 +490,7 @@ export const api = {
     list: (signal?: AbortSignal) =>
       request<{ shares: ShareListItem[] }>('/api/share', { signal }),
     get: (noteId: string, signal?: AbortSignal) =>
-      request<{ share: ShareInfo | null }>(`/api/share/${noteId}`, { signal }),
+      request<{ share: ShareInfo | null }>(`/api/share/${noteId}`, { signal, timeoutMs: 10_000 }),
     create: (noteId: string, body: { password?: string | null; expiresIn?: number | null }) =>
       request<{ share: ShareInfo }>(`/api/share/${noteId}`, { method: 'POST', body }),
     remove: (noteId: string) => request<{ ok: true }>(`/api/share/${noteId}`, { method: 'DELETE' }),

@@ -126,9 +126,12 @@ export interface PreviewSettings {
   codeBlockCollapseLines: number
 }
 
+export type BackupArchivePeriod = 'weekly' | 'monthly' | 'yearly'
+
 export interface BackupSettings {
   schedule: BackupSchedule
   retentionCount: number
+  archivePeriods: BackupArchivePeriod[]
 }
 
 export interface SyncSettings {

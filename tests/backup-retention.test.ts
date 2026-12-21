@@ -4,12 +4,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SCHEMA_STATEMENTS } from '../src/worker/db/schema'
 import type { TargetRow } from '../src/worker/backup/engine'
 import { retainSuccessfulBackup } from '../src/worker/backup/retention'
+import type { BackupArchivePeriod } from '../src/shared/types'
 
 let sqlite: DatabaseSync
 let db: D1Database
 const target = { id: 'target', user_id: 'user', type: 'webdav', config: '{"url":"https://dav.example.com/","prefix":"notes"}' } as TargetRow
-const snapshot = (day: number) => ({ stamp: `202610${String(day).padStart(2, '0')}-000000-000`, createdAt: new Date(Date.UTC(2026, 9, day)) })
-const path = (day: number) => `backups/inkstone-backup-${snapshot(day).stamp}.zip`
+function snapshot(date: number | string) {
+  const createdAt = typeof date === 'number' ? new Date(Date.UTC(2026, 9, date)) : new Date(date)
+  const stamp = createdAt.toISOString().replace(/^(\d+)-(\d+)-(\d+)T(\d+):(\d+):(\d+)\.(\d+)Z$/, '$1$2$3-$4$5$6-$7')
+  return { stamp, createdAt }
+}
+const policy = (retentionCount: number, archivePeriods: BackupArchivePeriod[] = []) => ({ retentionCount, archivePeriods })
+const path = (day: number | string) => `backups/inkstone-backup-${snapshot(day).stamp}.zip`
 
 beforeEach(() => {
   vi.stubGlobal('crypto', webcrypto)
@@ -35,7 +41,7 @@ beforeEach(() => {
 afterEach(() => { sqlite.close(); vi.unstubAllGlobals() })
 
 async function seed() {
-  for (let day = 1; day <= 3; day++) await retainSuccessfulBackup(db, target, snapshot(day), 100, vi.fn())
+  for (let day = 1; day <= 3; day++) await retainSuccessfulBackup(db, target, snapshot(day), policy(100), vi.fn())
 }
 const rows = () => sqlite.prepare('SELECT archive_path FROM backup_archives ORDER BY created_at').all().map(row => row.archive_path)
 
@@ -51,34 +57,60 @@ describe('successful backup retention', () => {
   it('keeps unlimited backups without adding records or making delete requests', async () => {
     const remove = vi.fn()
     await seed()
-    await retainSuccessfulBackup(db, target, snapshot(4), 0, remove)
+    await retainSuccessfulBackup(db, target, snapshot(4), policy(0), remove)
     expect(remove).not.toHaveBeenCalled()
     expect(rows()).toEqual([path(1), path(2), path(3)])
   })
   it('keeps the latest successful copies and deletes only tracked excess archives', async () => {
     await seed()
     const remove = vi.fn(async (_path: string) => {})
-    await retainSuccessfulBackup(db, target, snapshot(4), 2, remove)
+    await retainSuccessfulBackup(db, target, snapshot(4), policy(2), remove)
     expect(remove.mock.calls.map(call => call[0])).toEqual([path(2), path(1)])
     expect(rows()).toEqual([path(3), path(4)])
-    await retainSuccessfulBackup(db, target, snapshot(4), 2, remove)
+    await retainSuccessfulBackup(db, target, snapshot(4), policy(2), remove)
     expect(remove).toHaveBeenCalledTimes(2)
   })
   it('preserves failed deletions for retry and never deletes the new successful archive', async () => {
     await seed()
-    await expect(retainSuccessfulBackup(db, target, snapshot(4), 1, vi.fn(async () => { throw Error('HTTP 403') }))).rejects.toThrow('HTTP 403')
+    await expect(retainSuccessfulBackup(db, target, snapshot(4), policy(1), vi.fn(async () => { throw Error('HTTP 403') }))).rejects.toThrow('HTTP 403')
     expect(rows()).toEqual([path(1), path(2), path(3), path(4)])
     const remove = vi.fn(async (_path: string) => {})
-    await retainSuccessfulBackup(db, target, snapshot(4), 1, remove)
+    await retainSuccessfulBackup(db, target, snapshot(4), policy(1), remove)
     expect(rows()).toEqual([path(4)])
     expect(remove.mock.calls.map(call => call[0])).not.toContain(path(4))
+  })
+  it('keeps the latest successful copies before the current UTC week, month and year', async () => {
+    const previousYear = '2025-12-31T23:59:59.999Z'
+    const previousMonth = '2026-01-31T23:59:59.999Z'
+    const previousWeek = '2026-02-08T23:59:59.999Z'
+    const now = '2026-02-09T00:00:00.000Z'
+    const between = ['2025-12-30T12:00:00.000Z', '2026-01-30T12:00:00.000Z', '2026-02-08T12:00:00.000Z']
+    for (const date of [previousYear, previousMonth, previousWeek, ...between]) {
+      await retainSuccessfulBackup(db, target, snapshot(date), policy(100), vi.fn())
+    }
+    const remove = vi.fn(async (_path: string) => {})
+    await retainSuccessfulBackup(db, target, snapshot(now), policy(1, ['weekly', 'monthly', 'yearly']), remove)
+    expect(rows()).toEqual([previousYear, previousMonth, previousWeek, now].map(path))
+    expect(remove.mock.calls.map(([removed]) => removed)).toEqual(between.toReversed().map(path))
+
+    await retainSuccessfulBackup(db, target, snapshot(now), policy(1, ['monthly']), remove)
+    expect(rows()).toEqual([previousMonth, now].map(path))
+  })
+  it('retains a single archive when all three prior periods select the same success', async () => {
+    const prior = '2025-12-31T23:59:59.999Z'
+    const latest = '2026-01-05T00:00:00.000Z'
+    const remove = vi.fn()
+    await retainSuccessfulBackup(db, target, snapshot(prior), policy(1), remove)
+    await retainSuccessfulBackup(db, target, snapshot(latest), policy(1, ['weekly', 'monthly', 'yearly']), remove)
+    expect(rows()).toEqual([prior, latest].map(path))
+    expect(remove).not.toHaveBeenCalled()
   })
   it('isolates destinations after a target path changes', async () => {
     await seed()
     const changed = { ...target, config: '{"url":"https://dav.example.com/","prefix":"new"}' }
     sqlite.prepare('UPDATE backup_targets SET config = ?').run(changed.config)
     const remove = vi.fn(async (_path: string) => {})
-    await retainSuccessfulBackup(db, changed, snapshot(4), 1, remove)
+    await retainSuccessfulBackup(db, changed, snapshot(4), policy(1), remove)
     expect(remove).not.toHaveBeenCalled()
     expect(rows()).toEqual([path(1), path(2), path(3), path(4)])
   })
@@ -86,7 +118,7 @@ describe('successful backup retention', () => {
     await seed()
     sqlite.exec('DELETE FROM backup_targets')
     const remove = vi.fn(async (_path: string) => {})
-    await retainSuccessfulBackup(db, target, snapshot(4), 1, remove)
+    await retainSuccessfulBackup(db, target, snapshot(4), policy(1), remove)
     expect(remove).not.toHaveBeenCalled()
   })
   it('isolates users and targets and rejects unrelated recorded paths', async () => {
@@ -97,7 +129,7 @@ describe('successful backup retention', () => {
     insert.run(target.user_id, 'other-target', destination, path(1))
     insert.run(target.user_id, target.id, destination, 'backups/personal.zip')
     const remove = vi.fn(async (_path: string) => {})
-    await retainSuccessfulBackup(db, target, snapshot(4), 1, remove)
+    await retainSuccessfulBackup(db, target, snapshot(4), policy(1), remove)
     expect(remove.mock.calls.map(call => call[0])).toEqual([path(3), path(2), path(1)])
     expect(sqlite.prepare('SELECT COUNT(*) AS count FROM backup_archives').get()?.count).toBe(4)
   })
@@ -109,9 +141,9 @@ describe('successful backup retention', () => {
       insert.run(target.user_id, target.id, destination, `backups/inkstone-backup-20250901-${String(number).padStart(6, '0')}-000.zip`, number)
     }
     const remove = vi.fn(async (_path: string) => {})
-    await expect(retainSuccessfulBackup(db, target, snapshot(4), 1, remove)).rejects.toThrow('continue')
+    await expect(retainSuccessfulBackup(db, target, snapshot(4), policy(1), remove)).rejects.toThrow('continue')
     expect(remove).toHaveBeenCalledTimes(50)
-    await retainSuccessfulBackup(db, target, snapshot(5), 1, remove)
+    await retainSuccessfulBackup(db, target, snapshot(5), policy(1), remove)
     expect(rows()).toEqual([path(5)])
   })
 })

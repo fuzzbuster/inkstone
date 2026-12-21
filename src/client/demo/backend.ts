@@ -980,7 +980,7 @@ export function createDemoBackend(): DemoBackend {
       results,
     }
     state.backupRuns.unshift(run)
-    state.backupRuns.splice(LIMITS.backupRunsKept)
+    state.backupRuns.splice(Math.max(LIMITS.backupRunsKept, state.settings.backup.retentionCount))
     return c.json(run)
   })
   app.get('/api/backup/runs', (c) => c.json({ runs: state.backupRuns }))

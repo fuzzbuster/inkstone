@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, CloudUpload, ExternalLink, HardDrive, Loader2, MoreHorizontal, Plus, Server, Trash2, Zap, } from 'lucide-react';
+import { BACKUP_ARCHIVE_PERIODS, LIMITS } from '@shared/constants';
 import type { BackupRun, BackupSchedule, BackupTarget, BackupTargetInput, BackupTargetType, TestConnectionResult, } from '@shared/types';
 import { cn } from '../../lib/cn';
 import { api, ApiError } from '../../lib/api';
@@ -22,7 +23,10 @@ export function BackupSettings() {
     const toast = useUi((s) => s.toast);
     const [targets, setTargets] = useSettingsResource(backupTargetsResource);
     const [cachedRuns] = useSettingsResource(backupRunsResource);
-    const runs = cachedRuns ?? [];
+    const { retentionCount, archivePeriods } = settings.backup;
+    const runs = (cachedRuns ?? []).slice(0, retentionCount || LIMITS.backupRunsVisible);
+    const [retentionInput, setRetentionInput] = useState<string | null>(null);
+    const retentionValue = retentionInput ?? String(retentionCount);
     const [editing, setEditing] = useState<BackupTarget | 'new' | null>(null);
     const [running, setRunning] = useState(false);
     const [loadError, setLoadError] = useState<string | null>(null);
@@ -154,11 +158,21 @@ export function BackupSettings() {
           </Select>
         </SettingRow>
         <SettingRow title={t("settings.backup_retention")} description={t("settings.backup_retention_description")}>
-          <Select aria-label={t("settings.backup_retention")} className="min-w-36" value={settings.backup.retentionCount} onChange={(event) => void update({ backup: { retentionCount: Number(event.target.value) } })}>
-            <option value="0">{t("settings.keep_all_backups")}</option>
-            {[7, 14, 30, 90, 365].map((count) => <option key={count} value={count}>{t("settings.keep_latest_backups", { count })}</option>)}
-            {settings.backup.retentionCount > 0 && ![7, 14, 30, 90, 365].includes(settings.backup.retentionCount) && <option value={settings.backup.retentionCount}>{t("settings.keep_latest_backups", { count: settings.backup.retentionCount })}</option>}
-          </Select>
+          <form className="flex items-center gap-2" onSubmit={(event) => {
+              event.preventDefault();
+              void update({ backup: { retentionCount: Number(retentionValue) } });
+              setRetentionInput(null);
+          }}>
+            <Input aria-label={t("settings.backup_retention")} className="w-24" type="number" min={0} max={LIMITS.backupRetentionMax} step={1} required value={retentionValue} onChange={(event) => setRetentionInput(event.target.value)}/>
+            <Button size="sm" type="submit" disabled={!retentionValue || Number(retentionValue) === retentionCount}>{t("common.save")}</Button>
+          </form>
+        </SettingRow>
+        <SettingRow title={t("settings.backup_archive_periods")} description={t("settings.backup_archive_periods_description")}>
+          <div className="flex flex-wrap gap-x-3 gap-y-2">
+            {BACKUP_ARCHIVE_PERIODS.map((period) => <Checkbox key={period} checked={archivePeriods.includes(period)} onChange={(checked) => void update({ backup: {
+                archivePeriods: checked ? [...archivePeriods, period] : archivePeriods.filter((item) => item !== period),
+            } })} label={t(`settings.${period}`)}/>)}
+          </div>
         </SettingRow>
       </section>
 
@@ -166,7 +180,7 @@ export function BackupSettings() {
       <section>
         <h3 className="mb-2 text-[11px] font-semibold tracking-[0.06em] text-[var(--text-quaternary)]">{t("settings.latest_backups")}</h3>
         {runs.length === 0 ? (<p className="rounded-[var(--r-md)] border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-3 py-4 text-center text-[12px] text-[var(--text-quaternary)]">{t("settings.no_backup_record_yet")}</p>) : (<ul className="space-y-1">
-            {runs.slice(0, 12).map((run) => (<RunRow key={run.id} run={run}/>))}
+            {runs.map((run) => (<RunRow key={run.id} run={run}/>))}
           </ul>)}
       </section>
 

@@ -1,4 +1,4 @@
-import type { AccentName, UserSettings, ViewKind } from './types'
+import type { AccentName, BackupArchivePeriod, UserSettings, ViewKind } from './types'
 import { APP_LOCALES } from './locale'
 import { PASSWORD_MAX_LENGTH } from './password-policy'
 import { version as packageVersion } from '../../package.json'
@@ -32,6 +32,8 @@ export const LIMITS = {
   importArchiveExpandedMaxBytes: 80 * 1024 * 1024,
   versionsPerNote: 50,
   backupRunsKept: 50,
+  backupRunsVisible: 12,
+  backupRetentionMax: 1000,
   backupTargetsMax: 12,
   changeLogKept: 5000,
   syncBatchSize: 500,
@@ -95,12 +97,15 @@ export const DEFAULT_SETTINGS: UserSettings = {
   backup: {
     schedule: 'sixHourly',
     retentionCount: 0,
+    archivePeriods: [],
   },
   sync: {
     realtime: true,
     pollIntervalMs: 15_000,
   },
 }
+
+export const BACKUP_ARCHIVE_PERIODS = ['weekly', 'monthly', 'yearly'] as const satisfies readonly BackupArchivePeriod[]
 
 export const BACKUP_INTERVALS: Record<string, number> = {
   off: 0,
@@ -204,7 +209,11 @@ export function mergeSettings(partial: unknown): UserSettings {
     BACKUP_SCHEDULES,
     base.backup.schedule,
   )
-  base.backup.retentionCount = integerInRange(backup.retentionCount, 0, 1000, base.backup.retentionCount)
+  base.backup.retentionCount = integerInRange(backup.retentionCount, 0, LIMITS.backupRetentionMax, base.backup.retentionCount)
+  const archivePeriods = backup.archivePeriods
+  base.backup.archivePeriods = Array.isArray(archivePeriods)
+    ? BACKUP_ARCHIVE_PERIODS.filter((period) => archivePeriods.includes(period))
+    : []
 
   base.sync.realtime = booleanValue(sync.realtime, base.sync.realtime)
   base.sync.pollIntervalMs = integerInRange(

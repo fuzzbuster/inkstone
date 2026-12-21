@@ -25,7 +25,7 @@ function environment(): Env {
       return {
         bind() { return this },
         async all() { return { results: sql.includes('backup_targets') ? [target] : [] } },
-        async first() { return { settings: '{"backup":{"retentionCount":7}}' } },
+        async first() { return { settings: '{"backup":{"retentionCount":7,"archivePeriods":["weekly"]}}' } },
       }
     },
     async batch() { return [] },
@@ -43,7 +43,7 @@ it('runs retention only after delivery succeeds', async () => {
 it.each(['manual', 'cron'] as const)('passes configured retention for a successful %s backup', async trigger => {
   const run = await runBackup(environment(), 'user', { trigger })
   expect(run.status).toBe('success')
-  expect(mocks.retain).toHaveBeenCalledWith(expect.anything(), target, expect.anything(), 7, expect.any(Function))
+  expect(mocks.retain).toHaveBeenCalledWith(expect.anything(), target, expect.anything(), expect.objectContaining({ retentionCount: 7, archivePeriods: ['weekly'] }), expect.any(Function))
   expect(run.results[0]?.warning).toBeUndefined()
 })
 

@@ -80,6 +80,21 @@ Existing databases are upgraded automatically through versioned, idempotent migr
 - Multiple targets can be configured and run manually or on a schedule.
 - Login passwords, active sessions, share passwords, and backup-service credentials are not included in exports.
 
+### Share a cron trigger with NodeWarden
+
+Inkstone uses one Cloudflare Cron Trigger at minutes 0, 15, and 45 of each UTC hour. If you deploy both apps in the same Cloudflare account, NodeWarden's existing five-minute trigger can also run Inkstone's scheduled work.
+
+1. In NodeWarden's Wrangler configuration, add the service binding below. Set `service` to the deployed Inkstone Worker's name.
+2. Add `INKSTONE_MAINTENANCE: { runAt(scheduledTime: number): Promise<boolean> }` to NodeWarden's environment type. At the start of its `scheduled` handler, call `ctx.waitUntil(env.INKSTONE_MAINTENANCE.runAt(controller.scheduledTime))`. The binding ignores other minutes.
+3. After the binding works, set `crons = []` under `[triggers]` in the Inkstone Wrangler configuration you deploy.
+
+```toml
+[[services]]
+binding = "INKSTONE_MAINTENANCE"
+service = "inkstone"
+entrypoint = "InkstoneMaintenance"
+```
+
 ## Owner password recovery
 
 If the owner forgets their password, run the recovery command from a checkout with the instance's Wrangler configuration and installed dependencies. The command prompts for the replacement password and revokes the account's current web sessions.

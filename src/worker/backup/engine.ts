@@ -2,6 +2,7 @@ import { LIMITS, mergeSettings } from '@shared/constants'
 import { truncateText } from '@shared/text-utils'
 import type {
   BackupRun,
+  BackupSettings,
   BackupTarget,
   BackupTargetResult,
   S3Config,
@@ -104,7 +105,12 @@ async function runBackupUnlocked(
   const startedAt = Date.now()
   const runId = newId()
 
-  const targets = await loadTargets(env, userId, options.targetIds)
+  const [targets, user] = await Promise.all([
+    loadTargets(env, userId, options.targetIds),
+    env.DB.prepare('SELECT settings FROM users WHERE id = ?1').bind(userId).first<{ settings: string }>(),
+  ])
+  const backupSettings = mergeSettings(user ? safeParse(user.settings) : {}).backup
+  const historyLimit = Math.max(LIMITS.backupRunsKept, backupSettings.retentionCount)
   if (!targets.length) {
     const empty: BackupRun = {
       id: runId,
@@ -117,7 +123,7 @@ async function runBackupUnlocked(
       bytes: 0,
       results: [],
     }
-    await persistRunSafely(env, userId, empty, 'No backup targets are enabled')
+    await persistRunSafely(env, userId, empty, historyLimit, 'No backup targets are enabled')
     return empty
   }
 
@@ -147,15 +153,13 @@ async function runBackupUnlocked(
       bytes: 0,
       results,
     }
-    await recordOutcomeSafely(env, userId, failed, targets)
+    await recordOutcomeSafely(env, userId, failed, targets, historyLimit)
     return failed
   }
 
-  const user = await env.DB.prepare(`SELECT settings FROM users WHERE id = ?1`).bind(userId).first<{ settings: string }>()
-  const retentionCount = mergeSettings(user ? safeParse(user.settings) : {}).backup.retentionCount
   const results = new Array<BackupTargetResult>(targets.length)
   await forEachConcurrent(targets, 2, async (target, index) => {
-    results[index] = await deliverToTarget(env, target, snapshot, retentionCount)
+    results[index] = await deliverToTarget(env, target, snapshot, backupSettings)
   })
 
   const okCount = results.filter((r) => r.ok).length
@@ -171,7 +175,7 @@ async function runBackupUnlocked(
     results,
   }
 
-  await recordOutcomeSafely(env, userId, run, targets)
+  await recordOutcomeSafely(env, userId, run, targets, historyLimit)
   return run
 }
 
@@ -179,7 +183,7 @@ async function deliverToTarget(
   env: Env,
   target: TargetRow,
   snapshot: Snapshot,
-  retentionCount: number,
+  backupSettings: BackupSettings,
 ): Promise<BackupTargetResult> {
   const started = Date.now()
   const base: Omit<BackupTargetResult, 'ok' | 'files' | 'bytes' | 'ms' | 'error'> = {
@@ -208,7 +212,7 @@ async function deliverToTarget(
         let warning: string | undefined
         try {
           const cleanupSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)])
-          await retainSuccessfulBackup(env.DB, target, snapshot, retentionCount, (path) => {
+          await retainSuccessfulBackup(env.DB, target, snapshot, backupSettings, (path) => {
             const signal = AbortSignal.any([cleanupSignal, AbortSignal.timeout(10_000)])
             return target.type === 's3'
               ? s3DeleteArchive(config, secret, path, signal)
@@ -257,7 +261,7 @@ async function loadTargets(env: Env, userId: string, ids?: string[]): Promise<Ta
   return results.filter((t) => wanted.has(t.id))
 }
 
-async function persistRun(env: Env, userId: string, run: BackupRun, note?: string): Promise<void> {
+async function persistRun(env: Env, userId: string, run: BackupRun, historyLimit: number, note?: string): Promise<void> {
   const detail = JSON.stringify(note ? [{ error: note }, ...run.results] : run.results)
   await env.DB.batch([
     env.DB.prepare(
@@ -280,7 +284,7 @@ async function persistRun(env: Env, userId: string, run: BackupRun, note?: strin
       `DELETE FROM backup_runs WHERE id IN (
          SELECT id FROM backup_runs WHERE user_id = ?1 ORDER BY started_at DESC, id DESC LIMIT -1 OFFSET ?2
        )`,
-    ).bind(userId, LIMITS.backupRunsKept),
+    ).bind(userId, historyLimit),
   ])
 }
 
@@ -288,10 +292,11 @@ async function persistRunSafely(
   env: Env,
   userId: string,
   run: BackupRun,
+  historyLimit: number,
   note?: string,
 ): Promise<void> {
   try {
-    await persistRun(env, userId, run, note)
+    await persistRun(env, userId, run, historyLimit, note)
   } catch (error) {
     console.error(`[inkstone] Backup completed, but writing the run record failed (${run.id}):`, error)
   }
@@ -302,8 +307,9 @@ async function recordOutcomeSafely(
   userId: string,
   run: BackupRun,
   targets: readonly TargetRow[],
+  historyLimit: number,
 ): Promise<void> {
-  await persistRunSafely(env, userId, run)
+  await persistRunSafely(env, userId, run, historyLimit)
   try {
     await updateTargetStates(env, userId, run.results, targets)
   } catch (error) {

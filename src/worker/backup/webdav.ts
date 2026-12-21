@@ -32,6 +32,14 @@ function baseUrl(config: WebdavConfig): URL {
   return url
 }
 
+function authenticationError(base: URL): string {
+  const host = base.hostname.replace(/\.$/, '')
+  if (/(^|\.)(infini-cloud\.net|teracloud\.jp)$/.test(host)) {
+    return 'InfiniCLOUD rejected authentication (HTTP 401). Use the WebDAV Connection URL, Connection ID, and current Apps Password from My Page.'
+  }
+  return 'WebDAV authentication failed (HTTP 401). Check the URL and username. Use an app password if your provider requires one.'
+}
+
 function childUrl(base: URL, relative: string): string {
   const segments = relative
     .split('/')
@@ -103,7 +111,7 @@ async function ensureDirs(
       }, base.origin)
       await res.body?.cancel().catch(() => {})
       if (!res.ok && res.status !== 405) {
-        if (res.status === 401) throw new Error("Incorrect username or password")
+        if (res.status === 401) throw new Error(authenticationError(base))
         if (res.status === 403) throw new Error('Permission to create folders is missing')
         if (res.status === 409) throw new Error(`Creating folder ${path} failed because the parent folder does not exist`)
         if (res.status === 507) throw new Error('The server is out of storage')
@@ -149,7 +157,7 @@ export async function webdavDeliver(
   const [response] = await Promise.all([upload, pump])
   await response.body?.cancel().catch(() => {})
   if (!response.ok) {
-    if (response.status === 401) throw new Error("Incorrect username or password")
+    if (response.status === 401) throw new Error(authenticationError(base))
     if (response.status === 403) throw new Error('Write access is missing')
     if (response.status === 404) throw new Error(`Path not found: ${target}`)
     if (response.status === 507) throw new Error('The server is out of storage')
@@ -174,7 +182,7 @@ async function webdavObjectMatches(
   await response.body?.cancel().catch(() => {})
   if (response.status === 404) return false
   if (response.status === 405 || response.status === 501) return false
-  if (response.status === 401) throw new Error('Incorrect username or password')
+  if (response.status === 401) throw new Error(authenticationError(base))
   if (response.status === 403) throw new Error('Read access is missing')
   if (!response.ok) throw new Error(`Checking ${target} failed: HTTP ${response.status}`)
   const size = Number(response.headers.get('Content-Length'))
@@ -197,7 +205,7 @@ export async function webdavTest(
       signal,
     }, base.origin)
     await probe.body?.cancel().catch(() => {})
-    if (probe.status === 401) return { ok: false, message: "Incorrect username or password" }
+    if (probe.status === 401) return { ok: false, message: authenticationError(base) }
     if (probe.status === 404) return { ok: false, message: 'The path does not exist. Check the URL' }
     if (!probe.ok && probe.status !== 207 && probe.status !== 405) {
       return { ok: false, message: `Server returned HTTP ${probe.status}` }
@@ -221,6 +229,7 @@ export async function webdavTest(
       }, base.origin)
       await put.body?.cancel().catch(() => {})
       if (!put.ok) {
+        if (put.status === 401) return { ok: false, message: authenticationError(base) }
         if (put.status === 403) return { ok: false, message: 'Connected, but write access is missing' }
         if (put.status === 507) return { ok: false, message: 'The server is out of storage' }
         return { ok: false, message: `Write test failed: HTTP ${put.status}` }
@@ -234,7 +243,10 @@ export async function webdavTest(
       }, base.origin)
       if (!get.ok) {
         await get.body?.cancel().catch(() => {})
-        primaryFailure = { ok: false, message: `Write succeeded but read failed: HTTP ${get.status}` }
+        primaryFailure = {
+          ok: false,
+          message: get.status === 401 ? authenticationError(base) : `Write succeeded but read failed: HTTP ${get.status}`,
+        }
         return primaryFailure
       }
       const downloaded = await readResponseBytesWithinLimit(get, 1024)

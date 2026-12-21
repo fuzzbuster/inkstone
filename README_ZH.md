@@ -71,6 +71,21 @@ Inkstone 是运行在 Cloudflare Workers 上的浏览器笔记本。笔记始终
 - 可以配置多个目标，并选择手动执行或定时运行。
 - 登录密码、活动会话、分享口令和备份服务凭据不会进入导出文件。
 
+### 与 NodeWarden 共用定时触发器
+
+Inkstone 使用一个 Cloudflare Cron Trigger，在每个 UTC 整点和第 15、45 分钟运行。如果两个 Worker 都部署在同一 Cloudflare 账户，可以用 NodeWarden 现有的五分钟触发器一并运行 Inkstone 的定时任务。
+
+1. 在 NodeWarden 的 Wrangler 配置中添加下方的服务绑定。把 `service` 设为实际部署的 Inkstone Worker 名称。
+2. 在 NodeWarden 的环境类型中添加 `INKSTONE_MAINTENANCE: { runAt(scheduledTime: number): Promise<boolean> }`，然后在其 `scheduled` 处理函数开头调用 `ctx.waitUntil(env.INKSTONE_MAINTENANCE.runAt(controller.scheduledTime))`。绑定在其它分钟直接返回。
+3. 确认绑定能运行后，将部署所用的 Inkstone Wrangler 配置中 `[triggers]` 下的 `crons` 设为 `[]`。
+
+```toml
+[[services]]
+binding = "INKSTONE_MAINTENANCE"
+service = "inkstone"
+entrypoint = "InkstoneMaintenance"
+```
+
 ## 恢复管理员密码
 
 如果 owner 忘记密码，请在已安装依赖的项目目录中，使用部署实例的 Wrangler 配置运行恢复命令。命令会提示输入新密码，并撤销该账号的现有网页会话。

@@ -4,16 +4,24 @@ import { mergeSettings, mergeSettingsPatch } from './constants'
 
 describe('backup policies', () => {
   it('preserves old defaults and accepts longer schedules and retention independently', () => {
-    expect(mergeSettings({}).backup).toEqual({ schedule: 'sixHourly', retentionCount: 0 })
+    expect(mergeSettings({}).backup).toEqual({ schedule: 'sixHourly', retentionCount: 0, archivePeriods: [] })
     for (const schedule of ['weekly', 'monthly', 'yearly']) {
       const settings = mergeSettings({ backup: { schedule, retentionCount: 14 } })
-      expect(settings.backup).toEqual({ schedule, retentionCount: 14 })
+      expect(settings.backup).toEqual({ schedule, retentionCount: 14, archivePeriods: [] })
       expect(mergeSettingsPatch(settings, { editor: { fontSize: 17 } }).backup).toEqual(settings.backup)
       expect(mergeSettingsPatch(settings, { backup: { schedule: 'off' } }).backup.retentionCount).toBe(14)
     }
     expect(mergeSettings({ backup: { retentionCount: '7' } }).backup.retentionCount).toBe(0)
     expect(mergeSettings({ backup: { retentionCount: -10 } }).backup.retentionCount).toBe(0)
     expect(mergeSettings({ backup: { retentionCount: 5000 } }).backup.retentionCount).toBe(1000)
+  })
+
+  it('stores custom counts and keeps only supported archive periods', () => {
+    const original = mergeSettings({ backup: { retentionCount: 23, archivePeriods: ['yearly', 'invalid', 'weekly', 'yearly'] } })
+    expect(original.backup).toEqual({ schedule: 'sixHourly', retentionCount: 23, archivePeriods: ['weekly', 'yearly'] })
+    expect(mergeSettingsPatch(original, { backup: { retentionCount: 97 } }).backup)
+      .toEqual({ schedule: 'sixHourly', retentionCount: 97, archivePeriods: ['weekly', 'yearly'] })
+    expect(mergeSettingsPatch(original, { backup: { archivePeriods: [] } }).backup.archivePeriods).toEqual([])
   })
 
   it.each([

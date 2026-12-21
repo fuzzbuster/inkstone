@@ -1,5 +1,5 @@
 import { BACKUP_INTERVALS } from './constants'
-import type { BackupSchedule } from './types'
+import type { BackupArchivePeriod, BackupSchedule } from './types'
 
 export function backupIntervalMs(schedule: BackupSchedule, anchor: number): number {
   if (schedule !== 'monthly' && schedule !== 'yearly') return BACKUP_INTERVALS[schedule] ?? 0
@@ -10,4 +10,13 @@ export function backupIntervalMs(schedule: BackupSchedule, anchor: number): numb
   const lastDay = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate()
   date.setUTCDate(Math.min(day, lastDay))
   return date.getTime() - anchor
+}
+
+export function backupArchivePeriodStart(period: BackupArchivePeriod, now: Date): number {
+  const start = new Date(now)
+  start.setUTCHours(0, 0, 0, 0)
+  if (period === 'weekly') start.setUTCDate(start.getUTCDate() - (start.getUTCDay() + 6) % 7)
+  else start.setUTCDate(1)
+  if (period === 'yearly') start.setUTCMonth(0)
+  return start.getTime()
 }

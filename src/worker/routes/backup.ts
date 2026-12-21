@@ -203,9 +203,9 @@ backupRoutes.post('/run', async (c) => {
 backupRoutes.get('/runs', async (c) => {
   const { results } = await c.env.DB.prepare(
     `SELECT id, trigger, status, started_at, finished_at, note_count, file_count, bytes, detail
-       FROM backup_runs WHERE user_id = ?1 ORDER BY started_at DESC LIMIT 50`,
+       FROM backup_runs WHERE user_id = ?1 ORDER BY started_at DESC, id DESC LIMIT ?2`,
   )
-    .bind(c.get('userId'))
+    .bind(c.get('userId'), LIMITS.backupRetentionMax)
     .all<{
       id: string
       trigger: string

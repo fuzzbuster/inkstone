@@ -88,14 +88,22 @@ bucket_name = "inkstone-note-bodies"
 
 打开笔记，选择 **更多操作 → 将外链图片保存为附件**。每次处理最多 12 个 HTTPS 图片地址，下载成功的图片保存为私有附件，其余地址保持原样。导出为 Markdown 时，附件会包含在 ZIP 中。
 
-## 使用自建图床
+## 上传到公开图床
 
-1. 在兰空图床 Lsky Pro 2 中启用 API，为存放图片的账号创建 API 令牌。
-2. 将 Worker 密钥 `LSKY_PRO_UPLOAD_URL` 设为公开的 HTTPS 上传接口，例如 `https://images.example.com/api/v1/upload`。
-3. 将令牌保存为名为 `LSKY_PRO_TOKEN` 的 Worker 密钥。在 Cloudflare 控制台选择密钥类型，也可以用部署配置运行 `npx wrangler secret put LSKY_PRO_TOKEN`。
-4. 打开笔记的编辑模式，选择 **更多操作 → 上传公开图片**。确认可见性后选择图片。
+在 Worker 现有的 `[vars]` 下设置 `IMAGE_HOST_PROVIDER`，每个部署选择一个图床。各后端的配置统一使用 `IMAGE_HOST_<PROVIDER>_*`。令牌、Client ID 和访问密钥存为 Cloudflare Worker 密钥。
 
-图片保存在兰空图床，笔记插入其 HTTPS 链接。知道链接的人都能打开图片。需要删除图片时，在兰空图床管理。Inkstone 的导出与备份保留这些 URL。普通附件选择、粘贴和拖放继续使用 R2 或 KV 私有附件。
+| 后端 | Worker 配置 |
+| --- | --- |
+| `lsky` | `IMAGE_HOST_LSKY_UPLOAD_URL` 填兰空图床 Lsky Pro 2 的公开 HTTPS 接口，路径以 `/api/v1/upload` 结尾。API 令牌存入 `IMAGE_HOST_LSKY_TOKEN`。 |
+| `s3` | 设置 `IMAGE_HOST_S3_ENDPOINT`、`IMAGE_HOST_S3_BUCKET`、`IMAGE_HOST_S3_REGION` 和 `IMAGE_HOST_S3_PUBLIC_BASE_URL`。凭据存入 `IMAGE_HOST_S3_ACCESS_KEY_ID` 和 `IMAGE_HOST_S3_SECRET_ACCESS_KEY`。路径风格端点使用 `IMAGE_HOST_S3_PATH_STYLE=true`。通过 `IMAGE_HOST_S3_KEY_PREFIX` 可修改默认的 `inkstone` 前缀。 |
+| `github` | `IMAGE_HOST_GITHUB_REPO` 填公开仓库 `owner/repo`。把有 Contents 写权限的令牌存入 `IMAGE_HOST_GITHUB_TOKEN`。用 `IMAGE_HOST_GITHUB_BRANCH` 可覆盖仓库默认分支，用 `IMAGE_HOST_GITHUB_PATH` 可修改默认的 `inkstone` 目录。单张上限 10 MiB。 |
+| `smms` | 把 SM.MS 或 S.EE 的 API 令牌存入 `IMAGE_HOST_SMMS_TOKEN`。`IMAGE_HOST_SMMS_DOMAIN` 默认是 `s.ee`，也可设为 `sm.ms` 或 `smms.app` 使用旧接口。 |
+| `imgur` | 把应用的 Client ID 存入 `IMAGE_HOST_IMGUR_CLIENT_ID`，上传使用 Imgur 的匿名接口。 |
+| `picgo-cloud` | 把 PicGo Cloud 账户令牌存入 `IMAGE_HOST_PICGO_CLOUD_TOKEN`。上传受该账户的套餐和配额限制。 |
+
+S3 的上传端点接收签名请求，公开基址按对象键提供 HTTPS 访问。Cloudflare R2 的地区设为 `auto`，使用独立桶并为其配置公开自定义域名。
+
+打开笔记的编辑模式，选择 **更多操作 → 上传公开图片**，确认可见性后选图。Inkstone 插入公开 HTTPS 链接，文件在图床侧管理。导出与备份会保留链接。普通附件选择、粘贴和拖放继续使用 R2 或 KV 私有附件。
 
 ## 导出与备份
 

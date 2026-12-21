@@ -97,14 +97,22 @@ Add the secret `EXTERNAL_IMAGE_IMPORT_ENABLED` with the value `true` to the depl
 
 Open a note and choose **More actions → Save external images locally**. Inkstone imports up to 12 HTTPS image addresses per action. It stores successful downloads as private attachments and leaves other addresses intact. Export the note as Markdown to download a ZIP with its attachments.
 
-## Use a self-hosted image host
+## Upload to a public image host
 
-1. Enable the API in a Lsky Pro 2 installation and create an API token for the account that will own uploaded images.
-2. Set the Worker secret `LSKY_PRO_UPLOAD_URL` to the public HTTPS upload endpoint, such as `https://images.example.com/api/v1/upload`.
-3. Store the API token as a Worker secret named `LSKY_PRO_TOKEN`. In the Cloudflare dashboard, choose the secret type. With Wrangler, run `npx wrangler secret put LSKY_PRO_TOKEN` using your deployment's configuration.
-4. Open a note in editing mode and select **More actions → Upload a public image**. Confirm the visibility and choose an image.
+Set `IMAGE_HOST_PROVIDER` under the Worker's existing `[vars]` section to select one image host. All providers use the `IMAGE_HOST_<PROVIDER>_*` naming pattern. Use Cloudflare Worker secrets for tokens, client IDs, and access keys.
 
-The upload stores the image in Lsky Pro and adds its public HTTPS link to the note. Anyone with the image link can open it. Manage these files in Lsky Pro. Inkstone exports and backups retain their URLs. The regular attachment picker, paste, and drag and drop continue to use private R2 or KV attachments.
+| Provider | Worker configuration |
+| --- | --- |
+| `lsky` | Set `IMAGE_HOST_LSKY_UPLOAD_URL` to the public Lsky Pro 2 API endpoint ending in `/api/v1/upload`. Store the API token in `IMAGE_HOST_LSKY_TOKEN`. |
+| `s3` | Set `IMAGE_HOST_S3_ENDPOINT`, `IMAGE_HOST_S3_BUCKET`, `IMAGE_HOST_S3_REGION`, and `IMAGE_HOST_S3_PUBLIC_BASE_URL`. Store `IMAGE_HOST_S3_ACCESS_KEY_ID` and `IMAGE_HOST_S3_SECRET_ACCESS_KEY` as secrets. Set `IMAGE_HOST_S3_PATH_STYLE=true` for path-style endpoints. Set `IMAGE_HOST_S3_KEY_PREFIX` to change the default `inkstone` prefix. |
+| `github` | Set `IMAGE_HOST_GITHUB_REPO` to `owner/repo` for a public repository. Store a token with Contents write permission in `IMAGE_HOST_GITHUB_TOKEN`. Set `IMAGE_HOST_GITHUB_BRANCH` to override the repository's default branch or `IMAGE_HOST_GITHUB_PATH` to change the default `inkstone` folder. Uploads are limited to 10 MiB. |
+| `smms` | Store the SM.MS or S.EE API token in `IMAGE_HOST_SMMS_TOKEN`. The default `IMAGE_HOST_SMMS_DOMAIN` is `s.ee`. Set it to `sm.ms` or `smms.app` to use a legacy endpoint. |
+| `imgur` | Store the application's Client ID in `IMAGE_HOST_IMGUR_CLIENT_ID`. The provider receives anonymous uploads. |
+| `picgo-cloud` | Store a PicGo Cloud account token in `IMAGE_HOST_PICGO_CLOUD_TOKEN`. The account's plan and quota apply. |
+
+For S3, the endpoint receives the signed upload. The public base URL must serve files at their object keys over HTTPS. For Cloudflare R2, set the region to `auto` and use a public custom domain on a separate bucket.
+
+Open a note in editing mode, choose **More actions → Upload a public image**, and confirm the visibility before selecting a file. Inkstone inserts a public HTTPS link. Manage the file at the image host. Exports and backups retain the link. The regular attachment picker, paste, and drag and drop continue to use private R2 or KV attachments.
 
 ## Exports and backups
 

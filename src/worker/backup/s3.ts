@@ -39,7 +39,7 @@ function client(secret: S3Secret, config: S3Config): AwsClient {
 }
 
 
-export function objectUrl(config: S3Config, key: string): string {
+export function objectUrl(config: Pick<S3Config, 'endpoint' | 'region' | 'bucket' | 'pathStyle'>, key: string): string {
   const region = normalizeS3Region(config.region)
   const raw = config.endpoint?.trim() || `https://s3.${region === 'auto' ? 'us-east-1' : region}.amazonaws.com`
   const endpoint = parseBackupEndpoint(raw, 'Endpoint')

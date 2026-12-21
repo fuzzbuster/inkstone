@@ -86,14 +86,17 @@ function hostImage(bindings: Env, userId: string, file: File): Promise<Response>
   }, bindings))
 }
 
+const lskyHost = {
+  IMAGE_HOST_PROVIDER: 'lsky',
+  IMAGE_HOST_LSKY_UPLOAD_URL: 'https://images.example/api/v1/upload',
+  IMAGE_HOST_LSKY_TOKEN: 'fixture-only-token',
+}
+
 it('sends only explicit image uploads to Lsky Pro and keeps the token server-side', async () => {
-  const hostUrl = 'https://images.example/api/v1/upload'
   const publicUrl = 'https://cdn.example/assets/picture.png'
-  const enabled = {
-    ...env, LSKY_PRO_UPLOAD_URL: hostUrl, LSKY_PRO_TOKEN: 'fixture-only-token',
-  }
+  const enabled = { ...env, ...lskyHost }
   const outbound = vi.fn(async (url: URL, init: RequestInit) => {
-    expect(url.href).toBe(hostUrl)
+    expect(url.href).toBe(lskyHost.IMAGE_HOST_LSKY_UPLOAD_URL)
     expect(init.method).toBe('POST')
     expect(init.redirect).toBe('manual')
     expect(new Headers(init.headers).get('Authorization')).toBe('Bearer fixture-only-token')
@@ -119,9 +122,7 @@ it('sends only explicit image uploads to Lsky Pro and keeps the token server-sid
 })
 
 it('rejects redirect responses instead of forwarding the image host token', async () => {
-  const enabled = {
-    ...env, LSKY_PRO_UPLOAD_URL: 'https://images.example/api/v1/upload', LSKY_PRO_TOKEN: 'fixture-only-token',
-  }
+  const enabled = { ...env, ...lskyHost }
   const outbound = vi.fn().mockResolvedValue(new Response(null, {
     status: 302, headers: { Location: 'https://cdn.example/upload' },
   }))
@@ -130,4 +131,230 @@ it('rejects redirect responses instead of forwarding the image host token', asyn
   expect(response.status).toBe(502)
   expect(outbound).toHaveBeenCalledTimes(1)
   expect(await response.text()).not.toContain('fixture-only-token')
+})
+
+const png = () => new File([image], 'picture.png', { type: 'image/png' })
+
+it.each([
+  {
+    settings: { IMAGE_HOST_PROVIDER: 'smms', IMAGE_HOST_SMMS_TOKEN: 'see-token' },
+    endpoint: 'https://s.ee/api/v1/file/upload',
+    authorization: 'see-token',
+    field: 'smfile',
+    payload: { code: 200, data: { url: 'https://cdn.example/picture.png' } },
+  },
+  {
+    settings: { IMAGE_HOST_PROVIDER: 'smms', IMAGE_HOST_SMMS_DOMAIN: 'smms.app', IMAGE_HOST_SMMS_TOKEN: 'smms-token' },
+    endpoint: 'https://smms.app/api/v2/upload',
+    authorization: 'smms-token',
+    field: 'smfile',
+    payload: { success: true, data: { url: 'https://cdn.example/picture.png' } },
+  },
+  {
+    settings: { IMAGE_HOST_PROVIDER: 'imgur', IMAGE_HOST_IMGUR_CLIENT_ID: 'imgur-client' },
+    endpoint: 'https://api.imgur.com/3/image',
+    authorization: 'Client-ID imgur-client',
+    field: 'image',
+    payload: { success: true, data: { link: 'https://cdn.example/picture.png' } },
+  },
+])('uploads through $endpoint with the provider form and authorization', async (fixture) => {
+  const outbound = vi.fn(async (input: URL | string, init: RequestInit) => {
+    expect(String(input)).toBe(fixture.endpoint)
+    expect(init.method).toBe('POST')
+    expect(init.redirect).toBe('manual')
+    expect(new Headers(init.headers).get('Authorization')).toBe(fixture.authorization)
+    const file = (init.body as FormData).get(fixture.field)
+    expect(file).toBeInstanceOf(File)
+    expect(new Uint8Array(await (file as File).arrayBuffer())).toEqual(image)
+    return Response.json(fixture.payload)
+  })
+  vi.stubGlobal('fetch', outbound)
+  const response = await hostImage({ ...env, ...fixture.settings }, 'owner', png())
+  expect(response.status).toBe(201)
+  expect(await response.json()).toEqual({ url: 'https://cdn.example/picture.png', filename: 'picture.png', mime: 'image/png' })
+  expect(outbound).toHaveBeenCalledTimes(1)
+})
+
+it('requires an explicit image host provider and complete provider settings', async () => {
+  const outbound = vi.fn()
+  vi.stubGlobal('fetch', outbound)
+  for (const settings of [
+    { IMAGE_HOST_PROVIDER: 'lsky', IMAGE_HOST_LSKY_UPLOAD_URL: 'https://new.example/api/v1/upload' },
+    { IMAGE_HOST_PROVIDER: 'smms', IMAGE_HOST_SMMS_DOMAIN: 'private.example', IMAGE_HOST_SMMS_TOKEN: 'secret' },
+    { IMAGE_HOST_PROVIDER: 's3', IMAGE_HOST_S3_ENDPOINT: 'https://127.0.0.1' },
+    { IMAGE_HOST_PROVIDER: 'unknown' },
+    { IMAGE_HOST_LSKY_UPLOAD_URL: lskyHost.IMAGE_HOST_LSKY_UPLOAD_URL, IMAGE_HOST_LSKY_TOKEN: lskyHost.IMAGE_HOST_LSKY_TOKEN },
+  ]) {
+    expect((await hostImage({ ...env, ...settings }, 'owner', png())).status).toBe(503)
+  }
+  expect(outbound).not.toHaveBeenCalled()
+})
+
+const githubHost = {
+  IMAGE_HOST_PROVIDER: 'github',
+  IMAGE_HOST_GITHUB_REPO: 'owner/images',
+  IMAGE_HOST_GITHUB_BRANCH: 'main',
+  IMAGE_HOST_GITHUB_PATH: 'notes and images',
+  IMAGE_HOST_GITHUB_TOKEN: 'fixture-github',
+}
+
+it('creates a new GitHub file only after verifying the target repo is public', async () => {
+  const repoUrl = 'https://api.github.com/repos/owner/images'
+  let rawUrl: string
+  const outbound = vi.fn(async (input: string, init: RequestInit) => {
+    expect(new Headers(init.headers).get('Authorization')).toBe('Bearer fixture-github')
+    expect(init.redirect).toBe('manual')
+    if (input === repoUrl) return Response.json({ private: false })
+    const key = input.slice(`${repoUrl}/contents/`.length)
+    expect(input).toMatch(/^https:\/\/api\.github\.com\/repos\/owner\/images\/contents\/notes%20and%20images\/[a-f0-9-]+\.png$/)
+    expect(init.method).toBe('PUT')
+    const body = JSON.parse(init.body as string)
+    expect(body.branch).toBe('main')
+    expect(new Uint8Array(Buffer.from(body.content, 'base64'))).toEqual(image)
+    expect(body).not.toHaveProperty('sha')
+    rawUrl = `https://raw.githubusercontent.com/owner/images/main/${key}`
+    return Response.json({ content: { download_url: rawUrl } }, { status: 201 })
+  })
+  vi.stubGlobal('fetch', outbound)
+  const response = await hostImage({ ...env, ...githubHost }, 'owner', png())
+  expect(response.status).toBe(201)
+  expect(await response.json()).toMatchObject({ url: rawUrl! })
+  expect(outbound.mock.calls.map(([url]) => url)).toEqual([repoUrl, expect.stringContaining('/contents/')])
+})
+
+it('rejects private GitHub repositories before sending image bytes', async () => {
+  const outbound = vi.fn().mockResolvedValue(Response.json({ private: true }))
+  vi.stubGlobal('fetch', outbound)
+  const response = await hostImage({ ...env, ...githubHost }, 'owner', png())
+  expect(response.status).toBe(502)
+  expect(outbound).toHaveBeenCalledTimes(1)
+  expect(await response.text()).not.toContain('fixture-github')
+})
+
+it.each([true, false])('signs a separate S3 upload and returns the public URL (path style: %s)', async (pathStyle) => {
+  const enabled = {
+    ...env,
+    IMAGE_HOST_PROVIDER: 's3',
+    IMAGE_HOST_S3_ENDPOINT: 'https://objects.example.com',
+    IMAGE_HOST_S3_REGION: 'us-east-1',
+    IMAGE_HOST_S3_BUCKET: 'pictures',
+    IMAGE_HOST_S3_KEY_PREFIX: 'note images',
+    IMAGE_HOST_S3_PATH_STYLE: String(pathStyle),
+    IMAGE_HOST_S3_PUBLIC_BASE_URL: 'https://cdn.example/folder/',
+    IMAGE_HOST_S3_ACCESS_KEY_ID: 'test-access-key',
+    IMAGE_HOST_S3_SECRET_ACCESS_KEY: 'test-secret-key',
+  }
+  const outbound = vi.fn(async (request: Request, init: RequestInit) => {
+    const url = new URL(request.url)
+    expect(url.hostname).toBe(pathStyle ? 'objects.example.com' : 'pictures.objects.example.com')
+    expect(url.pathname.startsWith(pathStyle ? '/pictures/note%20images/' : '/note%20images/')).toBe(true)
+    expect(request.method).toBe('PUT')
+    expect(init.redirect).toBe('manual')
+    expect(request.headers.get('Authorization')).toMatch(/^AWS4-HMAC-SHA256 Credential=test-access-key\//)
+    expect(request.headers.get('Content-Type')).toBe('image/png')
+    expect(request.headers.has('X-Amz-ACL')).toBe(false)
+    expect(new Uint8Array(await request.arrayBuffer())).toEqual(image)
+    return new Response(null)
+  })
+  vi.stubGlobal('fetch', outbound)
+  const response = await hostImage(enabled, 'owner', png())
+  expect(response.status).toBe(201)
+  const body = await response.json() as { url: string }
+  expect(body.url).toMatch(/^https:\/\/cdn\.example\/folder\/note%20images\/[a-f0-9-]+\.png$/)
+  expect(outbound).toHaveBeenCalledTimes(1)
+})
+
+const cloudHost = { IMAGE_HOST_PROVIDER: 'picgo-cloud', IMAGE_HOST_PICGO_CLOUD_TOKEN: 'fixture-cloud' }
+
+it('finishes PicGo Cloud uploads through its API without forwarding the token to object storage', async () => {
+  const signedUrl = 'https://objects.example/signed-upload?X-Amz-Signature=fixture'
+  const finishedUrl = 'https://cdn.example/picgo/image.png'
+  const outbound = vi.fn(async (input: URL | string, init: RequestInit) => {
+    if (String(input) === signedUrl) {
+      expect(init.method).toBe('PUT')
+      expect(init.redirect).toBe('manual')
+      expect(new Headers(init.headers).get('Authorization')).toBeNull()
+      expect(new Headers(init.headers).get('Content-Type')).toBe('image/png')
+      expect(new Uint8Array(await (init.body as Blob).arrayBuffer())).toEqual(image)
+      return new Response(null)
+    }
+    expect(new Headers(init.headers).get('Authorization')).toBe('Bearer fixture-cloud')
+    if (input === 'https://api.picgo.app/api/upload/presign') {
+      expect(JSON.parse(init.body as string)).toEqual({ filename: 'picture.png', contentType: 'image/png' })
+      return Response.json({
+        success: true, objectKey: 'object-key', publicId: 'public-id', uploadUrl: signedUrl,
+        method: 'PUT', headers: { 'Content-Type': 'image/png' },
+      })
+    }
+    expect(input).toBe('https://api.picgo.app/api/album-items/complete')
+    expect(JSON.parse(init.body as string)).toEqual({ filename: 'picture.png', objectKey: 'object-key', publicId: 'public-id' })
+    return Response.json({ success: true, data: { item: { imgUrl: finishedUrl } } })
+  })
+  vi.stubGlobal('fetch', outbound)
+  const response = await hostImage({ ...env, ...cloudHost }, 'owner', png())
+  expect(response.status).toBe(201)
+  expect(await response.json()).toMatchObject({ url: finishedUrl })
+  expect(outbound.mock.calls.map(([input]) => String(input))).toEqual([
+    'https://api.picgo.app/api/upload/presign', signedUrl, 'https://api.picgo.app/api/album-items/complete',
+  ])
+})
+
+it('rejects a PicGo signed upload instruction containing an authorization header', async () => {
+  const outbound = vi.fn().mockResolvedValue(Response.json({
+    success: true, objectKey: 'object-key', publicId: 'public-id',
+    uploadUrl: 'https://objects.example/upload', headers: { Authorization: 'unexpected' },
+  }))
+  vi.stubGlobal('fetch', outbound)
+  const response = await hostImage({ ...env, ...cloudHost }, 'owner', png())
+  expect(response.status).toBe(502)
+  expect(outbound).toHaveBeenCalledTimes(1)
+})
+
+it.each([false, true])('completes or aborts PicGo multipart uploads as needed (failure: %s)', async (fail) => {
+  const partSize = 5 * 1024 * 1024
+  const payload = new Uint8Array(partSize * 2)
+  payload.set(image)
+  const part = (partNumber: number) => ({ partNumber, url: `https://objects.example/part/${partNumber}`, method: 'PUT' })
+  const outbound = vi.fn(async (input: URL | string, init: RequestInit) => {
+    const url = new URL(input)
+    const headers = new Headers(init.headers)
+    if (url.hostname === 'objects.example') {
+      expect(headers.get('Authorization')).toBeNull()
+      expect((init.body as Blob).size).toBe(partSize)
+      if (fail && url.pathname.endsWith('/2')) return new Response(null, { status: 500 })
+      return new Response(null, { headers: { ETag: `"${url.pathname.at(-1)}"` } })
+    }
+    expect(headers.get('Authorization')).toBe('Bearer fixture-cloud')
+    const body = JSON.parse(init.body as string)
+    switch (url.pathname) {
+      case '/api/upload/multipart/initiate':
+        expect(body.sizeBytes).toBe(payload.length)
+        return Response.json({
+          success: true, uploadId: 'upload-id', objectKey: 'object-key', publicId: 'public-id',
+          partSize, partCount: 2, parts: [part(1)],
+        })
+      case '/api/upload/multipart/part-urls':
+        expect(body).toEqual({ uploadId: 'upload-id', objectKey: 'object-key', partNumbers: [2] })
+        return Response.json({ success: true, parts: [part(2)] })
+      case '/api/upload/multipart/complete':
+        expect(body.parts).toEqual([{ partNumber: 1, etag: '"1"' }, { partNumber: 2, etag: '"2"' }])
+        return Response.json({ success: true })
+      case '/api/upload/multipart/abort':
+        expect(body).toEqual({ uploadId: 'upload-id', objectKey: 'object-key' })
+        return Response.json({ success: true })
+      case '/api/album-items/complete':
+        expect(body).toEqual({ objectKey: 'object-key', publicId: 'public-id', filename: 'large.png' })
+        return Response.json({ success: true, data: { item: { imgUrl: 'https://cdn.example/large.png' } } })
+      default:
+        throw new Error(`Unexpected PicGo Cloud endpoint: ${url.pathname}`)
+    }
+  })
+  vi.stubGlobal('fetch', outbound)
+  const response = await hostImage({ ...env, ...cloudHost }, 'owner', new File([payload], 'large.png', { type: 'image/png' }))
+  expect(response.status).toBe(fail ? 502 : 201)
+  const paths = outbound.mock.calls.map(([input]) => new URL(input).pathname)
+  expect(paths).toEqual([
+    '/api/upload/multipart/initiate', '/api/upload/multipart/part-urls', '/part/1', '/part/2',
+    ...(fail ? ['/api/upload/multipart/abort'] : ['/api/upload/multipart/complete', '/api/album-items/complete']),
+  ])
 })

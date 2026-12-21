@@ -697,6 +697,17 @@ console.log('[folder subtree integrity]')
       afterRejectedMove.data?.folders?.find((item) => item.id === rootCollision.data?.id)?.parentId === null,
     `delete=${rejectedMove.status}`,
   )
+  const sameNameParent = await owner.req('POST', '/api/folders', { name: 'Promotion example' })
+  const sameNameChild = await owner.req('POST', '/api/folders', {
+    name: 'PROMOTION EXAMPLE',
+    parentId: sameNameParent.data?.id,
+  })
+  const promoted = await owner.req('DELETE', `/api/folders/${sameNameParent.data?.id}`)
+  const afterPromotion = await owner.req('GET', '/api/folders')
+  check('move-up allows a child to take the removed parent folder name',
+    sameNameParent.status === 201 && sameNameChild.status === 201 && promoted.status === 200 &&
+      !afterPromotion.data?.folders?.some((item) => item.id === sameNameParent.data?.id) &&
+      afterPromotion.data?.folders?.find((item) => item.id === sameNameChild.data?.id)?.parentId === null)
 }
 
 console.log('[tag rewrite concurrency]')

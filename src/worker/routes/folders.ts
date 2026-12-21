@@ -4,6 +4,7 @@ import { organizerColorOrNull } from '@shared/organizer-colors'
 import { truncateText } from '@shared/text-utils'
 import type { Folder } from '@shared/types'
 import type { AppBindings } from '../env'
+import { promoteFolderContents } from '../db/folder-promotion'
 import { toFolder, type FolderRow } from '../db/rows'
 import { FTS_QUEUE_CONFLICT_SQL } from '../db/writes'
 import { ApiError } from '../lib/errors'
@@ -263,76 +264,16 @@ foldersRoutes.delete('/:id', async (c) => {
   const now = Date.now()
 
   const row = await c.env.DB.prepare(
-    `SELECT id, parent_id, position, updated_at FROM folders WHERE id = ?1 AND user_id = ?2 AND deleted_at IS NULL`,
+    `SELECT id, parent_id, updated_at FROM folders WHERE id = ?1 AND user_id = ?2 AND deleted_at IS NULL`,
   )
     .bind(id, userId)
-    .first<{ id: string; parent_id: string | null; position: number; updated_at: number }>()
+    .first<{ id: string; parent_id: string | null; updated_at: number }>()
   if (!row) throw ApiError.notFound('Folder not found')
 
   if (strategy === 'move-up') {
-    const promotionOrder = await folderPromotionOrder(c.env.DB, userId, row)
-    const promotionJson = JSON.stringify(promotionOrder)
-    const guard = `EXISTS (SELECT 1 FROM folders
-      WHERE id = ?1 AND user_id = ?2 AND updated_at = ?3 AND deleted_at IS NULL)
-      AND NOT EXISTS (
-        SELECT 1 FROM folders child
-        JOIN folders sibling
-          ON sibling.user_id = child.user_id
-         AND sibling.parent_id IS (
-           SELECT parent_id FROM folders WHERE id = ?1 AND user_id = ?2
-         )
-         AND lower(sibling.name) = lower(child.name)
-         AND sibling.deleted_at IS NULL
-         AND sibling.id != ?1
-         AND sibling.id != child.id
-       WHERE child.parent_id = ?1 AND child.user_id = ?2 AND child.deleted_at IS NULL
-      )`
-    const statements = [
-      c.env.DB.prepare(
-        `INSERT INTO changes (user_id, entity, entity_id, op, at)
-         SELECT ?2, 'folder', json_extract(item.value, '$.id'), 'upsert', ?4
-           FROM json_each(?5) item WHERE ${guard}`,
-      ).bind(id, userId, row.updated_at, now, promotionJson),
-      c.env.DB.prepare(
-        `INSERT INTO changes (user_id, entity, entity_id, op, at)
-         SELECT ?2, 'note', id, 'upsert', ?4 FROM notes
-          WHERE folder_id = ?1 AND user_id = ?2 AND ${guard}`,
-      ).bind(id, userId, row.updated_at, now),
-      c.env.DB.prepare(
-        `INSERT INTO changes (user_id, entity, entity_id, op, at)
-         SELECT ?2, 'folder', ?1, 'delete', ?4 WHERE ${guard}`,
-      ).bind(id, userId, row.updated_at, now),
-      c.env.DB.prepare(
-        `UPDATE folders SET deleted_at = ?4
-          WHERE id = ?1 AND user_id = ?2 AND updated_at = ?3
-            AND deleted_at IS NULL AND ${guard}`,
-      ).bind(id, userId, row.updated_at, now),
-      c.env.DB.prepare(
-        `UPDATE folders SET
-           parent_id = CASE WHEN parent_id = ?1 THEN ?4 ELSE parent_id END,
-           position = COALESCE((
-             SELECT json_extract(item.value, '$.position') FROM json_each(?6) item
-              WHERE json_extract(item.value, '$.id') = folders.id
-           ), position),
-           updated_at = MAX(updated_at + 1, ?5)
-          WHERE id IN (SELECT json_extract(item.value, '$.id') FROM json_each(?6) item)
-            AND user_id = ?2 AND deleted_at IS NULL
-            AND EXISTS (SELECT 1 FROM folders
-              WHERE id = ?1 AND user_id = ?2 AND updated_at = ?3 AND deleted_at = ?5)`,
-      ).bind(id, userId, row.updated_at, row.parent_id, now, promotionJson),
-      c.env.DB.prepare(
-        `UPDATE notes SET folder_id = ?4, updated_at = MAX(updated_at + 1, ?5), rev = rev + 1
-          WHERE folder_id = ?1 AND user_id = ?2
-            AND EXISTS (SELECT 1 FROM folders
-              WHERE id = ?1 AND user_id = ?2 AND updated_at = ?3 AND deleted_at = ?5)`,
-      ).bind(id, userId, row.updated_at, row.parent_id, now),
-      c.env.DB.prepare(
-        `DELETE FROM folders WHERE id = ?1 AND user_id = ?2 AND updated_at = ?3
-          AND deleted_at = ?4`,
-      ).bind(id, userId, row.updated_at, now),
-    ]
-    const results = await c.env.DB.batch(statements)
-    if (!results.at(-1)?.meta.changes) throw ApiError.conflict('The folder changed elsewhere. Refresh and try again')
+    if (!await promoteFolderContents(c.env.DB, userId, row, now)) {
+      throw ApiError.conflict('The folder changed elsewhere. Refresh and try again')
+    }
   } else {
     const tree = subtreeCteWithRevision()
     const noteIds = `SELECT n.id FROM notes n WHERE n.user_id = ?2 AND n.folder_id IN (SELECT id FROM subtree)`
@@ -411,10 +352,6 @@ interface FolderOrderRow {
   id: string
   position: number
   created_at: number
-}
-
-interface FolderPromotionRow extends FolderOrderRow {
-  parent_id: string | null
 }
 
 async function loadFolderGraph(db: D1Database, userId: string): Promise<FolderGraph> {
@@ -531,64 +468,6 @@ async function normalizeSiblingPositions(
   for (let start = 0; start < statements.length; start += MAX_BATCH_STATEMENTS) {
     await db.batch(statements.slice(start, start + MAX_BATCH_STATEMENTS))
   }
-}
-
-export async function folderPromotionOrder(
-  db: D1Database,
-  userId: string,
-  folder: { id: string; parent_id: string | null; position: number },
-): Promise<Array<{ id: string; position: number }>> {
-  const { results } = await db.prepare(
-    `SELECT id, parent_id, position, created_at FROM folders
-      WHERE user_id = ?1 AND deleted_at IS NULL
-        AND (parent_id IS ?2 OR parent_id = ?3)`,
-  ).bind(userId, folder.parent_id, folder.id).all<FolderPromotionRow>()
-  const compare = (left: FolderOrderRow, right: FolderOrderRow) =>
-    left.position - right.position || left.created_at - right.created_at || left.id.localeCompare(right.id)
-  const siblings = results.filter((row) => row.parent_id === folder.parent_id).sort(compare)
-  const children = results.filter((row) => row.parent_id === folder.id).sort(compare)
-  if (!children.length) return []
-
-  const folderIndex = siblings.findIndex((row) => row.id === folder.id)
-  if (folderIndex < 0) throw ApiError.conflict('The folder hierarchy changed. Refresh and try again')
-  const previous = siblings[folderIndex - 1]?.position
-  const next = siblings[folderIndex + 1]?.position
-  const positions = positionsBetween(previous, next, children.length)
-  if (positions) {
-    return children.map((child, index) => ({ id: child.id, position: positions[index]! }))
-  }
-
-  const desired = [...siblings]
-  desired.splice(folderIndex, 1, ...children)
-  return desired.flatMap((row, index) => {
-    const position = (index + 1) * 1000
-    return row.parent_id === folder.id || row.position !== position ? [{ id: row.id, position }] : []
-  })
-}
-
-function positionsBetween(
-  previous: number | undefined,
-  next: number | undefined,
-  count: number,
-): number[] | null {
-  if (!count) return []
-  if (previous === undefined && next === undefined) {
-    return Array.from({ length: count }, (_, index) => (index + 1) * 1000)
-  }
-  if (previous === undefined) {
-    return Array.from({ length: count }, (_, index) => next! - (count - index) * 1000)
-  }
-  if (next === undefined) {
-    return Array.from({ length: count }, (_, index) => previous + (index + 1) * 1000)
-  }
-  const step = (next - previous) / (count + 1)
-  if (!Number.isFinite(step) || step <= 0) return null
-  const positions = Array.from({ length: count }, (_, index) => previous + step * (index + 1))
-  return positions.every((position, index) =>
-    Number.isFinite(position) &&
-    position > (index === 0 ? previous : positions[index - 1]!) &&
-    position < next,
-  ) ? positions : null
 }
 
 function validateParent(

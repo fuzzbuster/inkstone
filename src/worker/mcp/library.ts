@@ -8,6 +8,7 @@ import { drainAttachmentCleanup } from '../attachments/cleanup'
 import { attachmentCleanupTarget, attachmentObjectKey, type AttachmentObjectStorage } from '../attachments/keys'
 import { persistAttachmentWithinQuota } from '../attachments/storage'
 import { runBackup } from '../backup/engine'
+import { folderPromotionConflicts, promoteFolderContents } from '../db/folder-promotion'
 import { readNoteBody } from '../db/note-bodies'
 import type { Env } from '../env'
 import { ApiError } from '../lib/errors'
@@ -17,7 +18,6 @@ import { broadcastUserCursor } from '../lib/notify'
 import { hashPassword } from '../lib/password'
 import { consumeAttemptBudget, ThrottleError } from '../lib/throttle'
 import { runIdempotent } from './operations'
-import { folderPromotionOrder } from '../routes/folders'
 import { rewriteTagInNotes } from '../routes/tags'
 import { createMcpNote, editMcpNote, organizeMcpNote, type McpWriteContext } from './writes'
 
@@ -529,76 +529,12 @@ export async function removeMcpFolderAndPromote(
       const current = await loadFolderOrNull(context.env.DB, context.userId, input.folderId)
       if (!current) throw ApiError.notFound('Folder not found')
       if (current.updated_at !== input.expectedUpdatedAt) throw ApiError.conflict('The folder changed elsewhere')
-      const conflict = await context.env.DB.prepare(
-        `SELECT 1 FROM folders child JOIN folders sibling
-           ON sibling.user_id = child.user_id AND sibling.parent_id IS ?1
-          AND lower(sibling.name) = lower(child.name) AND sibling.id != child.id
-          AND sibling.deleted_at IS NULL
-          WHERE child.user_id = ?2 AND child.parent_id = ?3 AND child.deleted_at IS NULL LIMIT 1`,
-      ).bind(current.parent_id, context.userId, current.id).first()
-      if (conflict) throw ApiError.conflict('A promoted child would duplicate a sibling folder name')
+      const conflicts = await folderPromotionConflicts(context.env.DB, context.userId, current.id)
+      if (conflicts.length) throw ApiError.conflict('A promoted child would duplicate a sibling folder name')
       const now = Math.max(Date.now(), current.updated_at + 1)
-      const promotionOrder = await folderPromotionOrder(context.env.DB, context.userId, current)
-      const promotionJson = JSON.stringify(promotionOrder)
-      const guard = `EXISTS (SELECT 1 FROM folders
-        WHERE id = ?1 AND user_id = ?2 AND updated_at = ?3 AND deleted_at IS NULL)
-        AND NOT EXISTS (
-          SELECT 1 FROM folders child
-          JOIN folders sibling
-            ON sibling.user_id = child.user_id
-           AND sibling.parent_id IS (
-             SELECT parent_id FROM folders WHERE id = ?1 AND user_id = ?2
-           )
-           AND lower(sibling.name) = lower(child.name)
-           AND sibling.deleted_at IS NULL
-           AND sibling.id != ?1
-           AND sibling.id != child.id
-         WHERE child.parent_id = ?1 AND child.user_id = ?2 AND child.deleted_at IS NULL
-        )`
-      const results = await context.env.DB.batch([
-        context.env.DB.prepare(
-          `INSERT INTO changes (user_id, entity, entity_id, op, at)
-           SELECT ?2, 'folder', json_extract(item.value, '$.id'), 'upsert', ?4
-             FROM json_each(?5) item WHERE ${guard}`,
-        ).bind(current.id, context.userId, current.updated_at, now, promotionJson),
-        context.env.DB.prepare(
-          `INSERT INTO changes (user_id, entity, entity_id, op, at)
-           SELECT ?2, 'note', id, 'upsert', ?4 FROM notes
-            WHERE folder_id = ?1 AND user_id = ?2 AND ${guard}`,
-        ).bind(current.id, context.userId, current.updated_at, now),
-        context.env.DB.prepare(
-          `INSERT INTO changes (user_id, entity, entity_id, op, at)
-           SELECT ?2, 'folder', ?1, 'delete', ?4 WHERE ${guard}`,
-        ).bind(current.id, context.userId, current.updated_at, now),
-        context.env.DB.prepare(
-          `UPDATE folders SET deleted_at = ?4
-            WHERE id = ?1 AND user_id = ?2 AND updated_at = ?3
-              AND deleted_at IS NULL AND ${guard}`,
-        ).bind(current.id, context.userId, current.updated_at, now),
-        context.env.DB.prepare(
-          `UPDATE folders SET
-             parent_id = CASE WHEN parent_id = ?1 THEN ?4 ELSE parent_id END,
-             position = COALESCE((
-               SELECT json_extract(item.value, '$.position') FROM json_each(?6) item
-                WHERE json_extract(item.value, '$.id') = folders.id
-             ), position),
-             updated_at = MAX(updated_at + 1, ?5)
-            WHERE id IN (SELECT json_extract(item.value, '$.id') FROM json_each(?6) item)
-              AND user_id = ?2 AND deleted_at IS NULL
-              AND EXISTS (SELECT 1 FROM folders
-                WHERE id = ?1 AND user_id = ?2 AND updated_at = ?3 AND deleted_at = ?5)`,
-        ).bind(current.id, context.userId, current.updated_at, current.parent_id, now, promotionJson),
-        context.env.DB.prepare(
-          `UPDATE notes SET folder_id = ?4, updated_at = MAX(updated_at + 1, ?5), rev = rev + 1
-            WHERE folder_id = ?1 AND user_id = ?2
-              AND EXISTS (SELECT 1 FROM folders
-                WHERE id = ?1 AND user_id = ?2 AND updated_at = ?3 AND deleted_at = ?5)`,
-        ).bind(current.id, context.userId, current.updated_at, current.parent_id, now),
-        context.env.DB.prepare(
-          `DELETE FROM folders WHERE id = ?1 AND user_id = ?2 AND updated_at = ?3 AND deleted_at = ?4`,
-        ).bind(current.id, context.userId, current.updated_at, now),
-      ])
-      if (!results[6]?.meta.changes) throw ApiError.conflict('The folder changed elsewhere')
+      if (!await promoteFolderContents(context.env.DB, context.userId, current, now)) {
+        throw ApiError.conflict('The folder changed elsewhere')
+      }
       await notifyMutation(context)
       return { ok: true, folder_id: current.id, promoted_to: current.parent_id }
     },
@@ -612,7 +548,7 @@ export async function previewMcpFolderRemoval(
 ) {
   const folder = await loadFolderOrNull(db, userId, folderId)
   if (!folder) throw ApiError.notFound('Folder not found')
-  const [childrenResult, noteCount, conflictsResult] = await Promise.all([
+  const [childrenResult, noteCount, conflicts] = await Promise.all([
     db.prepare(
       `SELECT id, name, position, updated_at FROM folders
         WHERE user_id = ?1 AND parent_id = ?2 AND deleted_at IS NULL
@@ -621,21 +557,15 @@ export async function previewMcpFolderRemoval(
     db.prepare(
       `SELECT COUNT(*) AS total FROM notes WHERE user_id = ?1 AND folder_id = ?2`,
     ).bind(userId, folderId).first<{ total: number }>(),
-    db.prepare(
-      `SELECT child.id, child.name FROM folders child JOIN folders sibling
-         ON sibling.user_id = child.user_id AND sibling.parent_id IS ?1
-        AND lower(sibling.name) = lower(child.name) AND sibling.id != child.id
-        AND sibling.deleted_at IS NULL
-        WHERE child.user_id = ?2 AND child.parent_id = ?3 AND child.deleted_at IS NULL`,
-    ).bind(folder.parent_id, userId, folderId).all<{ id: string; name: string }>(),
+    folderPromotionConflicts(db, userId, folderId),
   ])
   return {
     folder,
     destination_parent_id: folder.parent_id,
     notes_to_promote: noteCount?.total ?? 0,
     child_folders_to_promote: childrenResult.results,
-    conflicts: conflictsResult.results,
-    can_apply: conflictsResult.results.length === 0,
+    conflicts,
+    can_apply: conflicts.length === 0,
   }
 }
 

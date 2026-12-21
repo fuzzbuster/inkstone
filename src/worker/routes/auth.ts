@@ -32,8 +32,7 @@ import {
 import { requireCurrentPassword } from '../lib/reauth'
 import { JSON_BODY_LIMITS, readJson, requestClientIp } from '../lib/request'
 import { commitChange } from '../lib/notify'
-import { createSession, destroySession } from '../lib/session-store'
-import { createTotpLoginChallenge, hasEnabledTotp } from '../lib/totp-service'
+import { completePasswordLogin, createSession, destroySession } from '../lib/session-store'
 import {
   assertNotLocked,
   clearLoginFailures,
@@ -85,13 +84,16 @@ async function rotateSession(c: Context<AppBindings>, userId: string, passwordHa
   return createSession(c.env.DB, userId, passwordHash)
 }
 
-async function destroyPresentedSessions(c: Context<AppBindings>): Promise<void> {
-  const tokens = new Set(
+function presentedSessionTokens(c: Context<AppBindings>): Set<string> {
+  return new Set(
     sessionCookieNames(c.req.url)
       .map((name) => getCookie(c, name))
       .filter((token): token is string => Boolean(token)),
   )
-  await Promise.all([...tokens].map((token) => destroySession(c.env.DB, token)))
+}
+
+async function destroyPresentedSessions(c: Context<AppBindings>): Promise<void> {
+  await Promise.all([...presentedSessionTokens(c)].map((token) => destroySession(c.env.DB, token)))
 }
 
 authRoutes.get('/session', async (c) => {
@@ -232,12 +234,9 @@ authRoutes.post('/login', async (c) => {
     ...workTargets.map((target) => target.key),
   ])
 
-  if (await hasEnabledTotp(db, row.id)) {
-    return c.json(await createTotpLoginChallenge(db, row.id, row.password_hash))
-  }
-
-  const token = await rotateSession(c, row.id, row.password_hash)
-  writeSessionCookie(c, token)
+  const login = await completePasswordLogin(db, row.id, row.password_hash, presentedSessionTokens(c))
+  if ('twoFactorRequired' in login) return c.json(login)
+  writeSessionCookie(c, login.sessionToken)
   return c.json(await sessionInfo(c.env, rowToUser(row)))
 })
 

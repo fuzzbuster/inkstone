@@ -1,6 +1,5 @@
 import { SESSION_TTL_MS } from '@shared/constants'
 import type {
-  TotpLoginChallenge,
   TotpRecoveryCodesResult,
   TotpSetupInfo,
   TotpStatus,
@@ -28,7 +27,6 @@ import {
   isOpaqueToken,
   matchTotpCode,
   normalizeRecoveryCode,
-  TOTP_LOGIN_TTL_MS,
   TOTP_SETUP_TTL_MS,
 } from './totp'
 
@@ -44,10 +42,8 @@ interface TotpCredentialRow {
 
 interface TotpLoginRow {
   user_id: string
-  expires_at: number
   secret_ciphertext: string
   recovery_generation: string
-  last_used_step: number | null
 }
 
 export interface CompletedTotpLogin {
@@ -55,34 +51,6 @@ export interface CompletedTotpLogin {
   sessionToken: string
   recoveryCodeUsed: boolean
   recoveryCodesRemaining: number | null
-}
-
-export async function hasEnabledTotp(db: D1Database, userId: string): Promise<boolean> {
-  const row = await db.prepare(
-    `SELECT 1 AS present FROM totp_credentials
-      WHERE user_id = ?1 AND enabled_at IS NOT NULL`,
-  ).bind(userId).first<{ present: number }>()
-  return Boolean(row?.present)
-}
-
-export async function createTotpLoginChallenge(
-  db: D1Database,
-  userId: string,
-  expectedPasswordHash: string,
-  now = Date.now(),
-): Promise<TotpLoginChallenge> {
-  const challengeToken = generateOpaqueToken()
-  const challengeHash = await hashOpaqueToken(challengeToken)
-  const expiresAt = now + TOTP_LOGIN_TTL_MS
-  const result = await db.prepare(
-    `INSERT INTO totp_login_challenges (id, user_id, expires_at, created_at)
-     SELECT ?1, ?2, ?3, ?4
-      WHERE EXISTS (SELECT 1 FROM users WHERE id = ?2 AND password_hash = ?5)`,
-  ).bind(challengeHash, userId, expiresAt, now, expectedPasswordHash).run()
-  if (!result.meta.changes) {
-    throw ApiError.unauthenticated('Account credentials changed. Sign in again')
-  }
-  return { twoFactorRequired: true, challengeToken, expiresAt }
 }
 
 export async function getTotpStatus(env: Env, userId: string): Promise<TotpStatus> {
@@ -451,28 +419,26 @@ export async function disableTotp(input: {
 
 export async function completeTotpLogin(input: {
   env: Env
+  clientIp: string
   challengeToken: unknown
   code: unknown
   now?: number
 }): Promise<CompletedTotpLogin> {
   const now = input.now ?? Date.now()
   if (!isOpaqueToken(input.challengeToken)) throw challengeExpired()
+  await consumeWorkBudget(input.env.DB, `totp-login-work-ip:${input.clientIp}`, 30)
   const challengeHash = await hashOpaqueToken(input.challengeToken)
-  const workKey = `totp-login-work:${challengeHash}`
-  await consumeWorkBudget(input.env.DB, workKey)
   const row = await input.env.DB.prepare(
-    `SELECT ch.user_id, ch.expires_at,
-            c.secret_ciphertext, c.recovery_generation, c.last_used_step
+    `SELECT ch.user_id, c.secret_ciphertext, c.recovery_generation
        FROM totp_login_challenges ch
        JOIN totp_credentials c ON c.user_id = ch.user_id
-      WHERE ch.id = ?1 AND c.enabled_at IS NOT NULL`,
-  ).bind(challengeHash).first<TotpLoginRow>()
-  if (!row || row.expires_at <= now) {
-    await input.env.DB.prepare(`DELETE FROM totp_login_challenges WHERE id = ?1`)
-      .bind(challengeHash).run()
-    throw challengeExpired()
-  }
+      WHERE ch.id = ?1 AND ch.expires_at > ?2 AND ch.claimed_by IS NULL
+        AND c.enabled_at IS NOT NULL`,
+  ).bind(challengeHash, now).first<TotpLoginRow>()
+  if (!row) throw challengeExpired()
 
+  const workKey = `totp-login-work:${challengeHash}`
+  await consumeWorkBudget(input.env.DB, workKey)
   const throttle = factorThrottle(row.user_id, challengeHash)
   await assertFactorUnlocked(input.env.DB, throttle)
   const recoveryCode = normalizeRecoveryCode(input.code)
@@ -630,9 +596,9 @@ async function beginFactorAttempt(
   await assertFactorUnlocked(db, throttle)
 }
 
-async function consumeWorkBudget(db: D1Database, workKey: string): Promise<void> {
+async function consumeWorkBudget(db: D1Database, workKey: string, maxAttempts = 8): Promise<void> {
   try {
-    await consumeAttemptBudget(db, [{ key: workKey, maxAttempts: 8, windowMs: 10 * 60 * 1000 }])
+    await consumeAttemptBudget(db, [{ key: workKey, maxAttempts, windowMs: 10 * 60 * 1000 }])
   } catch (error) {
     if (error instanceof ThrottleError) throw tooManyAttempts(error)
     throw error

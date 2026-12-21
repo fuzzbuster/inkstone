@@ -1,7 +1,9 @@
+import type { ZipEntryReader } from '@shared/zip'
+
 export interface ObsidianAsset {
   path: string
   name: string
-  bytes: Uint8Array
+  read: ZipEntryReader['read']
 }
 
 export interface ObsidianAssetIndex {
@@ -14,14 +16,14 @@ const WIKI_ASSET_RE = /!\[\[([^[\]#^|]{1,300}?)(?:\|([^\]\n]{0,100}))?\]\]/g
 const ASSET_EXT_RE = /\.(?:png|jpe?g|gif|webp|avif|svg|pdf)$/i
 
 export function buildObsidianAssetIndex(
-  entries: readonly { path: string; data: Uint8Array }[],
+  entries: readonly Pick<ZipEntryReader, 'path' | 'read'>[],
 ): ObsidianAssetIndex {
   const byPath = new Map<string, ObsidianAsset>()
   const byName = new Map<string, ObsidianAsset>()
   for (const entry of entries) {
     const path = normalizeObsidianPath(entry.path)
     const name = pathBasename(path)
-    const asset: ObsidianAsset = { path, name, bytes: entry.data }
+    const asset: ObsidianAsset = { path, name, read: entry.read }
     if (!byPath.has(path.toLowerCase())) byPath.set(path.toLowerCase(), asset)
     if (!byName.has(name.toLowerCase())) byName.set(name.toLowerCase(), asset)
   }

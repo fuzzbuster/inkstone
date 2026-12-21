@@ -12,7 +12,7 @@ import { ApiError } from '../lib/errors'
 import { newId } from '../lib/id'
 import { MCP_CREDENTIAL_VERSION_PREFIX } from '../lib/password-change'
 import { getMcpCredentialIdentity } from './credentials'
-import { getMcpPreferences, grantedMcpScopes, MCP_SUPPORTED_SCOPES } from './settings'
+import { getMcpPreferences, grantedMcpScopes } from './settings'
 
 const KEY_PREFIX = 'ink_'
 const ACTIVE_KEYS_MAX = 50
@@ -61,13 +61,14 @@ export async function createMcpApiKey(
   userId: string,
   sessionId: string,
   name: string,
+  requestedScopes: readonly string[],
 ): Promise<{ record: McpApiKeyRecord; token: string }> {
   const token = generateApiKey()
   const keyHash = await sha256Hex(token)
   const id = newId()
   const now = Date.now()
   const preferences = await getMcpPreferences(db, userId)
-  const scopes = grantedMcpScopes(MCP_SUPPORTED_SCOPES, preferences)
+  const scopes = grantedMcpScopes(requestedScopes, preferences)
   const inserted = await db.prepare(
     `INSERT INTO mcp_api_keys (id, user_id, name, key_hash, scopes, created_at)
      SELECT ?1, ?2, ?3, ?4, ?5, ?6

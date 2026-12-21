@@ -431,7 +431,11 @@ export interface BackupTargetInput {
   }
 }
 
-export type BackupTargetPatchInput = Partial<BackupTargetInput> & {
+export type BackupTargetEditInput = Partial<BackupTargetInput> & {
+  currentPassword?: string
+}
+
+export type BackupTargetPatchInput = BackupTargetEditInput & {
   expectedUpdatedAt?: number
 }
 
@@ -609,6 +613,7 @@ export type ApiErrorCode =
   | 'invalid_credentials'
   | 'invalid_two_factor_code'
   | 'wrong_password'
+  | 'backup_reauth_required'
   | 'too_many_attempts'
   | 'registration_closed'
   | 'server_misconfigured'

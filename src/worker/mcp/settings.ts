@@ -1,20 +1,8 @@
+import { MCP_SCOPES, MCP_SUPPORTED_SCOPES, mcpScopeEnabled } from '@shared/mcp-scopes'
+import type { McpPreferences } from '@shared/types'
 import { getMeta, setMeta } from '../db/metadata'
 
-export const MCP_SCOPES = {
-  read: 'notes:read',
-  write: 'notes:write',
-  trash: 'notes:trash',
-} as const
-
-export const MCP_SUPPORTED_SCOPES = Object.values(MCP_SCOPES)
-
 const MCP_ENABLED_KEY = 'mcp-enabled-v1'
-
-export interface McpPreferences {
-  writeEnabled: boolean
-  trashEnabled: boolean
-  updatedAt: number
-}
 
 interface McpPreferencesRow {
   write_enabled: number
@@ -77,11 +65,9 @@ export function grantedMcpScopes(
   requested: readonly string[],
   preferences: McpPreferences,
 ): string[] {
-  const requestedSet = new Set(requested.length ? requested : [MCP_SCOPES.read])
-  const granted: string[] = [MCP_SCOPES.read]
-  if (preferences.writeEnabled && requestedSet.has(MCP_SCOPES.write)) granted.push(MCP_SCOPES.write)
-  if (preferences.trashEnabled && requestedSet.has(MCP_SCOPES.trash)) granted.push(MCP_SCOPES.trash)
-  return granted.filter((scope) => requestedSet.has(scope) || scope === MCP_SCOPES.read)
+  return MCP_SUPPORTED_SCOPES.filter((scope) =>
+    scope === MCP_SCOPES.read || (requested.includes(scope) && mcpScopeEnabled(scope, preferences)),
+  )
 }
 
 function defaultMcpPreferences(): McpPreferences {

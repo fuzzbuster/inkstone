@@ -70,7 +70,7 @@ function dosDateTime(ms: number): { date: number; time: number } {
   }
 }
 
-export function createZip(entries: ZipEntry[]): Uint8Array {
+export function createZip(entries: ZipEntry[]): Uint8Array<ArrayBuffer> {
   if (entries.length > 0xffff) throw new Error('The ZIP contains too many entries')
 
   const encoder = new TextEncoder()
@@ -169,16 +169,23 @@ export interface UnzippedEntry {
   data: Uint8Array
 }
 
-export interface ReadZipOptions {
+interface ZipIndexOptions {
   maxEntries?: number
+  maxDirectoryBytes?: number
+}
+
+export interface ReadZipOptions extends ZipIndexOptions {
   maxEntryBytes?: number
   maxTotalBytes?: number
   include?: (path: string) => boolean
 }
 
+export interface ZipEntryReader extends ZipEntrySize {
+  read(maxBytes: number): Promise<Uint8Array>
+}
+
 interface CentralEntry {
   path: string
-  flags: number
   method: number
   crc: number
   compressedSize: number
@@ -186,216 +193,217 @@ interface CentralEntry {
   localOffset: number
 }
 
-export async function readZip(
-  buffer: Uint8Array,
-  options: ReadZipOptions = {},
-): Promise<UnzippedEntry[]> {
+type ZipSource = Uint8Array | Blob
+
+export async function openZip(
+  source: ZipSource,
+  options: ZipIndexOptions = {},
+): Promise<ZipEntryReader[]> {
   const maxEntries = positiveLimit(options.maxEntries, 2500)
-  const maxEntryBytes = positiveLimit(options.maxEntryBytes, 96 * 1024 * 1024)
-  const maxTotalBytes = positiveLimit(options.maxTotalBytes, 96 * 1024 * 1024)
-  if (buffer.byteLength < 22) throw new Error('This is not a valid ZIP file')
+  const size = source instanceof Uint8Array ? source.byteLength : source.size
+  if (size < 22) throw new Error('This is not a valid ZIP file')
 
-  const dv = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength)
-  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false })
-
+  const tailSize = Math.min(size, 22 + 0xffff)
+  const tail = await readRange(source, size - tailSize, tailSize)
+  const end = dataView(tail)
   let eocd = -1
-  const searchStart = Math.max(0, buffer.length - 22 - 0xffff)
-  for (let i = buffer.length - 22; i >= searchStart; i--) {
+  for (let i = tail.length - 22; i >= 0; i--) {
     if (
-      dv.getUint32(i, true) === 0x06054b50 &&
-      i + 22 + dv.getUint16(i + 20, true) === buffer.length
+      end.getUint32(i, true) === 0x06054b50 &&
+      i + 22 + end.getUint16(i + 20, true) === tail.length
     ) {
       eocd = i
       break
     }
   }
   if (eocd < 0) throw new Error('This is not a valid ZIP file')
-
-  requireRange(buffer, eocd, 22, 'The ZIP end record is incomplete')
-  const commentLength = dv.getUint16(eocd + 20, true)
-  requireRange(buffer, eocd + 22, commentLength, 'The ZIP comment is incomplete')
-  if (dv.getUint16(eocd + 4, true) !== 0 || dv.getUint16(eocd + 6, true) !== 0) {
+  if (end.getUint16(eocd + 4, true) !== 0 || end.getUint16(eocd + 6, true) !== 0) {
     throw new Error('Split ZIP archives are not supported')
   }
-  const diskCount = dv.getUint16(eocd + 8, true)
-  const count = dv.getUint16(eocd + 10, true)
-  const centralSize = dv.getUint32(eocd + 12, true)
-  const centralOffset = dv.getUint32(eocd + 16, true)
-  if (
-    count === 0xffff ||
-    centralSize === 0xffffffff ||
-    centralOffset === 0xffffffff
-  ) {
+  const diskCount = end.getUint16(eocd + 8, true)
+  const count = end.getUint16(eocd + 10, true)
+  const centralSize = end.getUint32(eocd + 12, true)
+  const centralOffset = end.getUint32(eocd + 16, true)
+  if (count === 0xffff || centralSize === 0xffffffff || centralOffset === 0xffffffff) {
     throw new Error('ZIP64 archives are not supported')
   }
   if (diskCount !== count) throw new Error('ZIP entry counts do not match')
   if (count > maxEntries) throw new Error(`ZIP entries exceed the limit of ${maxEntries}`)
-  requireRange(buffer, centralOffset, centralSize, 'The ZIP central directory is out of bounds')
-  if (centralOffset + centralSize > eocd) throw new Error('The ZIP central directory location is invalid')
+  if (options.maxDirectoryBytes !== undefined && centralSize > options.maxDirectoryBytes) {
+    throw new Error(`The ZIP central directory exceeds the ${formatBytes(options.maxDirectoryBytes)} limit`)
+  }
+  requireRange(size - tailSize + eocd, centralOffset, centralSize, 'The ZIP central directory location is invalid')
 
-  let pointer = centralOffset
-  const entries: CentralEntry[] = []
+  const central = await readRange(source, centralOffset, centralSize)
+  const dv = dataView(central)
+  let pointer = 0
+  const entries: ZipEntryReader[] = []
   const seenPaths = new Set<string>()
   for (let i = 0; i < count; i++) {
-    requireRange(buffer, pointer, 46, 'The ZIP central directory is incomplete')
+    requireRange(centralSize, pointer, 46, 'The ZIP central directory is incomplete')
     if (dv.getUint32(pointer, true) !== 0x02014b50) {
       throw new Error('The ZIP central directory is corrupt')
     }
-    const disk = dv.getUint16(pointer + 34, true)
-    if (disk !== 0) throw new Error('Split ZIP archives are not supported')
-    const flags = dv.getUint16(pointer + 8, true)
-    if (flags & 0x0001) throw new Error('Encrypted ZIP archives are not supported')
-    const method = dv.getUint16(pointer + 10, true)
-    const crc = dv.getUint32(pointer + 16, true)
-    const compressedSize = dv.getUint32(pointer + 20, true)
-    const uncompressedSize = dv.getUint32(pointer + 24, true)
+    if (dv.getUint16(pointer + 34, true) !== 0) throw new Error('Split ZIP archives are not supported')
+    if (dv.getUint16(pointer + 8, true) & 0x0001) throw new Error('Encrypted ZIP archives are not supported')
     const nameLen = dv.getUint16(pointer + 28, true)
     const extraLen = dv.getUint16(pointer + 30, true)
     const commentLen = dv.getUint16(pointer + 32, true)
-    const localOffset = dv.getUint32(pointer + 42, true)
     const recordSize = 46 + nameLen + extraLen + commentLen
-    requireRange(buffer, pointer, recordSize, 'A ZIP central directory entry is out of bounds')
+    requireRange(centralSize, pointer, recordSize, 'A ZIP central directory entry is out of bounds')
 
-    let decodedPath: string
-    try {
-      decodedPath = decoder.decode(buffer.subarray(pointer + 46, pointer + 46 + nameLen))
-    } catch {
-      throw new Error('A ZIP filename is not valid UTF-8')
+    const path = decodePath(central.subarray(pointer + 46, pointer + 46 + nameLen))
+    if (path && !path.endsWith('/')) {
+      const key = path.toLowerCase()
+      if (seenPaths.has(key)) throw new Error(`The ZIP contains a duplicate path: ${path}`)
+      seenPaths.add(key)
+      const entry: CentralEntry = {
+        path,
+        method: dv.getUint16(pointer + 10, true),
+        crc: dv.getUint32(pointer + 16, true),
+        compressedSize: dv.getUint32(pointer + 20, true),
+        uncompressedSize: dv.getUint32(pointer + 24, true),
+        localOffset: dv.getUint32(pointer + 42, true),
+      }
+      entries.push({
+        path,
+        byteLength: entry.uncompressedSize,
+        read: (maxBytes) => readZipEntry(source, centralOffset, entry, maxBytes),
+      })
     }
-    const path = normalizeZipPath(decodedPath)
     pointer += recordSize
-
-    if (!path || path.endsWith('/')) continue
-    const pathKey = path.toLowerCase()
-    if (seenPaths.has(pathKey)) throw new Error(`The ZIP contains a duplicate path: ${path}`)
-    seenPaths.add(pathKey)
-    entries.push({
-      path,
-      flags,
-      method,
-      crc,
-      compressedSize,
-      uncompressedSize,
-      localOffset,
-    })
   }
-  if (pointer !== centralOffset + centralSize) throw new Error('The ZIP central directory length does not match')
+  if (pointer !== centralSize) throw new Error('The ZIP central directory length does not match')
+  return entries
+}
 
+export async function readZip(
+  buffer: Uint8Array,
+  options: ReadZipOptions = {},
+): Promise<UnzippedEntry[]> {
+  const maxEntryBytes = positiveLimit(options.maxEntryBytes, 96 * 1024 * 1024)
+  const maxTotalBytes = positiveLimit(options.maxTotalBytes, 96 * 1024 * 1024)
+  const entries = await openZip(buffer, options)
   const selected = options.include ? entries.filter((entry) => options.include!(entry.path)) : entries
-  const declaredTotal = selected.reduce((sum, entry) => sum + entry.uncompressedSize, 0)
-  if (!Number.isSafeInteger(declaredTotal) || declaredTotal > maxTotalBytes) {
-    throw new Error(`Expanded ZIP data exceeds the ${formatBytes(maxTotalBytes)} limit`)
-  }
+  assertZipExpandedSize(selected, maxTotalBytes)
 
   const out: UnzippedEntry[] = []
-  let totalBytes = 0
   for (const entry of selected) {
-    if (entry.method !== 0 && entry.method !== 8) {
-      throw new Error(`ZIP entry uses an unsupported compression method: ${entry.path}`)
-    }
-    if (entry.uncompressedSize > maxEntryBytes) {
-      throw new Error(`ZIP entry is too large: ${entry.path}`)
-    }
-
-    requireRange(buffer, entry.localOffset, 30, `ZIP local entry is corrupt: ${entry.path}`)
-    if (dv.getUint32(entry.localOffset, true) !== 0x04034b50) {
-      throw new Error(`ZIP local entry signature is invalid: ${entry.path}`)
-    }
-    const localFlags = dv.getUint16(entry.localOffset + 6, true)
-    const localMethod = dv.getUint16(entry.localOffset + 8, true)
-    if ((localFlags & 0x0001) || localMethod !== entry.method) {
-      throw new Error(`ZIP local entry does not match the central directory: ${entry.path}`)
-    }
-    const localNameLen = dv.getUint16(entry.localOffset + 26, true)
-    const localExtraLen = dv.getUint16(entry.localOffset + 28, true)
-    requireRange(buffer, entry.localOffset + 30, localNameLen, `ZIP local filename is corrupt: ${entry.path}`)
-    let localPath: string
-    try {
-      localPath = normalizeZipPath(
-        decoder.decode(buffer.subarray(entry.localOffset + 30, entry.localOffset + 30 + localNameLen)),
-      )
-    } catch {
-      throw new Error(`ZIP local filename is invalid: ${entry.path}`)
-    }
-    if (localPath !== entry.path) {
-      throw new Error(`ZIP local filename does not match the central directory: ${entry.path}`)
-    }
-    const dataStart = entry.localOffset + 30 + localNameLen + localExtraLen
-    requireRange(buffer, dataStart, entry.compressedSize, `ZIP data is out of bounds: ${entry.path}`)
-    const raw = buffer.subarray(dataStart, dataStart + entry.compressedSize)
-
-    let data: Uint8Array
-    if (entry.method === 0) {
-      if (entry.compressedSize !== entry.uncompressedSize) {
-        throw new Error(`ZIP entry length does not match: ${entry.path}`)
-      }
-      data = raw
-    } else {
-      data = await inflateRaw(raw, Math.min(maxEntryBytes, maxTotalBytes - totalBytes))
-    }
-    if (data.byteLength !== entry.uncompressedSize) {
-      throw new Error(`Expanded ZIP entry length does not match: ${entry.path}`)
-    }
-    totalBytes += data.byteLength
-    if (totalBytes > maxTotalBytes) {
-      throw new Error(`Expanded ZIP data exceeds the ${formatBytes(maxTotalBytes)} limit`)
-    }
-    if (crc32(data) !== entry.crc) throw new Error(`ZIP entry checksum failed: ${entry.path}`)
-    out.push({ path: entry.path, data })
+    out.push({ path: entry.path, data: await entry.read(maxEntryBytes) })
   }
-
   return out
 }
 
-async function inflateRaw(data: Uint8Array, maxBytes: number): Promise<Uint8Array> {
-  if (maxBytes < 0) throw new Error('Expanded ZIP data exceeds the limit')
-  const source = new Response(data as unknown as BodyInit).body
-  if (!source) throw new Error('ZIP decompression is unavailable in this environment')
+export function assertZipExpandedSize(entries: readonly ZipEntrySize[], maxBytes: number): void {
+  if (entries.reduce((sum, entry) => sum + entry.byteLength, 0) > maxBytes) {
+    throw new Error(`Expanded ZIP data exceeds the ${formatBytes(maxBytes)} limit`)
+  }
+}
 
-  const reader = source
-    .pipeThrough(new DecompressionStream('deflate-raw'))
-    .getReader()
-  const chunks: Uint8Array[] = []
+async function readZipEntry(
+  source: ZipSource,
+  centralOffset: number,
+  entry: CentralEntry,
+  maxBytes: number,
+): Promise<Uint8Array> {
+  if (entry.method !== 0 && entry.method !== 8) {
+    throw new Error(`ZIP entry uses an unsupported compression method: ${entry.path}`)
+  }
+  if (entry.uncompressedSize > maxBytes) throw new Error(`ZIP entry is too large: ${entry.path}`)
+
+  const offset = entry.localOffset
+  requireRange(centralOffset, offset, 30, `ZIP local entry is corrupt: ${entry.path}`)
+  const local = dataView(await readRange(source, offset, 30))
+  if (local.getUint32(0, true) !== 0x04034b50) {
+    throw new Error(`ZIP local entry signature is invalid: ${entry.path}`)
+  }
+  if ((local.getUint16(6, true) & 0x0001) || local.getUint16(8, true) !== entry.method) {
+    throw new Error(`ZIP local entry does not match the central directory: ${entry.path}`)
+  }
+  const nameLen = local.getUint16(26, true)
+  requireRange(centralOffset, offset + 30, nameLen, `ZIP local filename is corrupt: ${entry.path}`)
+  const localPath = decodePath(await readRange(source, offset + 30, nameLen))
+  if (localPath !== entry.path) {
+    throw new Error(`ZIP local filename does not match the central directory: ${entry.path}`)
+  }
+  const start = offset + 30 + nameLen + local.getUint16(28, true)
+  requireRange(centralOffset, start, entry.compressedSize, `ZIP data is out of bounds: ${entry.path}`)
+
+  let data: Uint8Array
+  if (entry.method === 0) {
+    if (entry.compressedSize !== entry.uncompressedSize) {
+      throw new Error(`ZIP entry length does not match: ${entry.path}`)
+    }
+    data = await readRange(source, start, entry.compressedSize)
+  } else {
+    data = await inflateRaw(source, start, entry.compressedSize, entry.uncompressedSize)
+  }
+  if (crc32(data) !== entry.crc) throw new Error(`ZIP entry checksum failed: ${entry.path}`)
+  return data
+}
+
+async function inflateRaw(
+  source: ZipSource,
+  start: number,
+  compressedSize: number,
+  uncompressedSize: number,
+): Promise<Uint8Array> {
+  const end = start + compressedSize
+  let offset = start
+  const compressed = new ReadableStream<BufferSource>({
+    async pull(controller) {
+      const size = Math.min(4 * 1024, end - offset)
+      if (size === 0) {
+        controller.close()
+        return
+      }
+      controller.enqueue(await readRange(source, offset, size) as Uint8Array<ArrayBuffer>)
+      offset += size
+    },
+  })
+  const reader = compressed.pipeThrough(new DecompressionStream('deflate-raw')).getReader()
+  const out = new Uint8Array(uncompressedSize)
   let length = 0
   try {
     while (true) {
       const { done, value } = await reader.read()
       if (done) break
-      length += value.byteLength
-      if (length > maxBytes) {
-        await reader.cancel()
-        throw new Error(`Expanded ZIP entry exceeds the ${formatBytes(maxBytes)} limit`)
+      if (value.byteLength > out.length - length) {
+        await reader.cancel().catch(() => {})
+        throw new Error('Expanded ZIP entry length does not match')
       }
-      chunks.push(value)
+      out.set(value, length)
+      length += value.byteLength
     }
   } finally {
     reader.releaseLock()
   }
-
-  const out = new Uint8Array(length)
-  let offset = 0
-  for (const chunk of chunks) {
-    out.set(chunk, offset)
-    offset += chunk.byteLength
-  }
+  if (length !== out.byteLength) throw new Error('Expanded ZIP entry length does not match')
   return out
 }
 
-function requireRange(
-  buffer: Uint8Array,
-  offset: number,
-  length: number,
-  message: string,
-): void {
-  if (
-    !Number.isSafeInteger(offset) ||
-    !Number.isSafeInteger(length) ||
-    offset < 0 ||
-    length < 0 ||
-    offset > buffer.byteLength - length
-  ) {
-    throw new Error(message)
+async function readRange(source: ZipSource, offset: number, length: number): Promise<Uint8Array> {
+  return source instanceof Uint8Array
+    ? source.subarray(offset, offset + length)
+    : new Uint8Array(await source.slice(offset, offset + length).arrayBuffer())
+}
+
+function dataView(bytes: Uint8Array): DataView {
+  return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+}
+
+function decodePath(bytes: Uint8Array): string {
+  let name: string
+  try {
+    name = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes)
+  } catch {
+    throw new Error('A ZIP filename is not valid UTF-8')
   }
+  return normalizeZipPath(name)
+}
+
+function requireRange(size: number, offset: number, length: number, message: string): void {
+  if (offset < 0 || length < 0 || offset > size - length) throw new Error(message)
 }
 
 function normalizeZipPath(input: string): string {

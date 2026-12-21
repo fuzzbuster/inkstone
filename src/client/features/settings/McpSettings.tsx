@@ -12,6 +12,7 @@ import {
   Unplug,
 } from 'lucide-react'
 import type { McpGrant, McpSettingsInfo } from '@shared/types'
+import { MCP_SCOPES, MCP_SUPPORTED_SCOPES, mcpScopeEnabled, type McpScope } from '@shared/mcp-scopes'
 import { SettingsLoading as LoadingBlock } from './SettingsLoading'
 import { Input, SettingRow, Switch } from '../../components/form'
 import { Tooltip, confirm } from '../../components/overlay'
@@ -45,6 +46,7 @@ export function McpSettings() {
   const [busy, setBusy] = useState<BusyAction>(null)
   const [copied, setCopied] = useState<string | null>(null)
   const [keyName, setKeyName] = useState('')
+  const [keyScopes, setKeyScopes] = useState<McpScope[]>([])
   const [newToken, setNewToken] = useState<string | null>(null)
   const mountedRef = useRef(true)
   const busyRef = useRef<BusyAction>(null)
@@ -172,13 +174,14 @@ export function McpSettings() {
     }
     if (!begin('keyCreate')) return
     try {
-      const result = await api.mcp.createKey(name)
+      const result = await api.mcp.createKey(name, keyScopes.filter((scope) => mcpScopeEnabled(scope, info.preferences)))
       if (mountedRef.current) {
         setInfo((current) => current && ({
           ...current,
           apiKeys: [result.key, ...current.apiKeys],
         }))
         setKeyName('')
+        setKeyScopes([])
         setNewToken(result.token)
       }
       toast({ title: t('settings.mcp_api_key_created'), tone: 'success' })
@@ -432,6 +435,21 @@ export function McpSettings() {
           </Button>
         </div>
 
+        <fieldset className="mb-3 flex flex-wrap gap-3 px-1 text-[11px] text-[var(--text-secondary)]"
+          disabled={displayOnly || !info.enabled || Boolean(busy)}>
+          <legend className="mb-1 font-medium">{t('settings.mcp_permissions')}</legend>
+          <span>{scopeLabel(MCP_SCOPES.read)}</span>
+          {MCP_SUPPORTED_SCOPES.filter((scope) => scope !== MCP_SCOPES.read && mcpScopeEnabled(scope, preferences)).map((scope) => (
+            <label key={scope} className="inline-flex items-center gap-1.5">
+              <input type="checkbox" checked={keyScopes.includes(scope)} onChange={(event) => {
+                const checked = event.target.checked
+                setKeyScopes((current) => checked ? [...current, scope] : current.filter((item) => item !== scope))
+              }} />
+              {scopeLabel(scope)}
+            </label>
+          ))}
+        </fieldset>
+
         {info.apiKeys.length ? (
           <div className="overflow-hidden rounded-[var(--r-lg)] border border-[var(--border-subtle)] bg-[var(--bg-base)]">
             {info.apiKeys.map((key) => (
@@ -607,11 +625,7 @@ export function McpSettings() {
 }
 
 function clientSnippets(info: McpSettingsInfo): Array<{ id: string; name: string; value: string }> {
-  const scopes = [
-    'notes:read',
-    ...(info.preferences.writeEnabled ? ['notes:write'] : []),
-    ...(info.preferences.trashEnabled ? ['notes:trash'] : []),
-  ]
+  const scopes = MCP_SUPPORTED_SCOPES.filter((scope) => mcpScopeEnabled(scope, info.preferences))
   const scopeText = scopes.join(' ')
   const endpoint = info.endpoint
   const claudeJson = JSON.stringify({
@@ -654,12 +668,18 @@ function clientSnippets(info: McpSettingsInfo): Array<{ id: string; name: string
 }
 
 function scopeSummary(scopes: string[]): string {
-  return scopes.map((scope) => {
-    if (scope === 'notes:read') return t('settings.mcp_scope_read')
-    if (scope === 'notes:write') return t('settings.mcp_scope_write')
-    if (scope === 'notes:trash') return t('settings.mcp_scope_trash')
-    return scope
-  }).join(' · ')
+  return scopes.map(scopeLabel).join(' · ')
+}
+
+function scopeLabel(scope: string): string {
+  switch (scope) {
+    case MCP_SCOPES.read: return t('settings.mcp_scope_read')
+    case MCP_SCOPES.write: return t('settings.mcp_scope_write')
+    case MCP_SCOPES.trash: return t('settings.mcp_scope_trash')
+    case MCP_SCOPES.share: return t('settings.mcp_scope_share')
+    case MCP_SCOPES.deleteAttachment: return t('settings.mcp_scope_delete_attachment')
+    default: return scope
+  }
 }
 
 function errorMessage(error: unknown): string {

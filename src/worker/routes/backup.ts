@@ -2,9 +2,19 @@ import { Hono, type Context } from 'hono'
 import { backupHistoryLimit } from '@shared/backup-schedule'
 import { LIMITS, mergeSettings } from '@shared/constants'
 import { truncateText } from '@shared/text-utils'
-import type { BackupRun, BackupTargetInput, BackupTargetPatchInput, BackupTargetResult } from '@shared/types'
+import type {
+  BackupRun,
+  BackupTargetConfig,
+  BackupTargetEditInput,
+  BackupTargetInput,
+  BackupTargetPatchInput,
+  BackupTargetResult,
+  S3Config,
+  WebdavConfig,
+} from '@shared/types'
 import type { AppBindings } from '../env'
 import { runBackup, testTarget, toBackupTarget, type TargetRow } from '../backup/engine'
+import { objectUrl } from '../backup/s3'
 import {
   BackupConfigError,
   normalizeBackupPrefix,
@@ -12,9 +22,11 @@ import {
   parseBackupEndpoint,
   validateS3Bucket,
 } from '../backup/validation'
+import { webdavBaseUrl } from '../backup/webdav'
 import { decryptSecret, encryptSecret } from '../lib/crypto'
 import { ApiError } from '../lib/errors'
 import { isValidId, newId } from '../lib/id'
+import { requireCurrentPassword } from '../lib/reauth'
 import { JSON_BODY_LIMITS, readJson, readOptionalJson } from '../lib/request'
 import { consumeAttemptBudget, ThrottleError } from '../lib/throttle'
 import { requireAuth } from '../middleware/auth'
@@ -79,21 +91,15 @@ backupRoutes.patch('/targets/:id', async (c) => {
   ) {
     throw ApiError.badRequest('expectedUpdatedAt must be a non-negative integer')
   }
+  if (body.expectedUpdatedAt !== undefined && body.expectedUpdatedAt !== existing.updated_at) {
+    throw ApiError.conflict('The backup target changed elsewhere. Refresh and try again')
+  }
 
   const merged = mergeTargetInput(existing, body)
   validateInput(merged, false)
-
-  const hasNewSecret = Boolean(
-    body.secret && Object.values(body.secret).some((value) => typeof value === 'string' && value.trim()),
-  )
-  const changedType = merged.type !== existing.type
-  let secret = existing.secret
-  if (hasNewSecret || changedType) {
-    const current = changedType ? {} : await currentSecret(c, existing)
-    const nextSecret = mergeSecret(current, body.secret ?? {})
-    assertRequiredSecret(merged.type, nextSecret)
-    secret = await encryptSecret(c.env, id, nextSecret)
-  }
+  const config = normalizeConfig(merged)
+  const newSecret = await resolveSecretUpdate(c, existing, merged, config, body.currentPassword)
+  const secret = newSecret ? await encryptSecret(c.env, id, newSecret) : existing.secret
 
   const updatedAt = Math.max(Date.now(), existing.updated_at + 1)
   const updated = await c.env.DB.prepare(
@@ -104,12 +110,12 @@ backupRoutes.patch('/targets/:id', async (c) => {
       merged.type,
       truncateText(merged.name.trim(), 120),
       merged.enabled === false ? 0 : 1,
-      JSON.stringify(normalizeConfig(merged)),
+      JSON.stringify(config),
       secret,
       updatedAt,
       id,
       userId,
-      body.expectedUpdatedAt ?? existing.updated_at,
+      existing.updated_at,
     )
     .run()
   if (!updated.meta.changes) {
@@ -134,22 +140,16 @@ backupRoutes.delete('/targets/:id', async (c) => {
 backupRoutes.post('/targets/:id/test', async (c) => {
   await enforceOutboundBudget(c, 'test')
   const target = await loadTarget(c.env.DB, c.get('userId'), c.req.param('id'))
-  const override = await readJson<Partial<BackupTargetInput>>(c, JSON_BODY_LIMITS.backup)
+  const override = await readJson<BackupTargetEditInput>(c, JSON_BODY_LIMITS.backup)
   validateInputShape(override)
   const merged = mergeTargetInput(target, override)
   validateInput(merged, false)
 
-  const draft: TargetRow = {
-    ...target,
-    type: merged.type,
-    name: merged.name,
-    enabled: merged.enabled === false ? 0 : 1,
-    config: JSON.stringify(normalizeConfig(merged)),
-  }
-  const current = merged.type === target.type ? await currentSecret(c, target) : {}
-  const secret = mergeSecret(current, override.secret ?? {})
+  const config = normalizeConfig(merged)
+  const secret = await resolveSecretUpdate(c, target, merged, config, override.currentPassword)
+    ?? await currentSecret(c, target)
   assertRequiredSecret(merged.type, secret)
-  const result = await testTarget(c.env, draft, secret)
+  const result = await testTarget({ type: merged.type, config }, secret)
   return c.json(result)
 })
 
@@ -157,21 +157,8 @@ backupRoutes.post('/test', async (c) => {
   await enforceOutboundBudget(c, 'test')
   const body = await readJson<BackupTargetInput>(c, JSON_BODY_LIMITS.backup)
   validateInput(body, true)
-  const draft: TargetRow = {
-    id: 'draft',
-    user_id: c.get('userId'),
-    type: body.type,
-    name: body.name || 'Untitled',
-    enabled: 1,
-    config: JSON.stringify(normalizeConfig(body)),
-    secret: null,
-    last_run_at: null,
-    last_status: null,
-    last_error: null,
-    created_at: Date.now(),
-    updated_at: Date.now(),
-  }
-  const result = await testTarget(c.env, draft, pickSecret(body))
+  const config = normalizeConfig(body)
+  const result = await testTarget({ type: body.type, config }, pickSecret(body))
   return c.json(result)
 })
 
@@ -282,6 +269,57 @@ async function currentSecret(
   return (await decryptSecret<Record<string, string>>(c.env, target.id, target.secret)) ?? {}
 }
 
+async function resolveSecretUpdate(
+  c: Context<AppBindings>,
+  target: TargetRow,
+  input: BackupTargetInput,
+  config: BackupTargetConfig,
+  currentPassword: unknown,
+): Promise<Record<string, string> | undefined> {
+  const incoming = pickSecret(input)
+  const destinationChanged = !sameCredentialDestination(target, input.type, config)
+  if (!destinationChanged && Object.keys(incoming).length === 0) return undefined
+
+  const current = destinationChanged ? {} : await currentSecret(c, target)
+  const accessKeyChanged = input.type === 's3' && incoming.accessKeyId !== undefined &&
+    incoming.accessKeyId !== current.accessKeyId
+  if (destinationChanged || accessKeyChanged) {
+    const details = { destinationChanged }
+    assertRequiredSecret(input.type, incoming, details)
+    if (typeof currentPassword !== 'string' || !currentPassword) {
+      throw new ApiError(403, 'backup_reauth_required', 'Enter your current Inkstone password', details)
+    }
+    await requireCurrentPassword(c.env.DB, c.get('userId'), currentPassword)
+    return incoming
+  }
+
+  const secret = { ...current, ...incoming }
+  assertRequiredSecret(input.type, secret)
+  return secret
+}
+
+function sameCredentialDestination(
+  target: TargetRow,
+  type: BackupTargetInput['type'],
+  config: BackupTargetConfig,
+): boolean {
+  if (target.type !== type) return false
+  const previous = toBackupTarget(target).config
+  try {
+    if (normalizeBackupPrefix(previous.prefix ?? '') !== config.prefix) return false
+    if (type === 's3') {
+      const old = previous as S3Config
+      const next = config as S3Config
+      return objectUrl(old, '') === objectUrl(next, '') && normalizeS3Region(old.region) === next.region
+    }
+    const old = previous as WebdavConfig
+    const next = config as WebdavConfig
+    return old.username === next.username && webdavBaseUrl(old).href === webdavBaseUrl(next).href
+  } catch {
+    return false
+  }
+}
+
 function mergeTargetInput(
   existing: TargetRow,
   incoming: Partial<BackupTargetInput>,
@@ -294,11 +332,13 @@ function mergeTargetInput(
     incoming.secret && typeof incoming.secret === 'object' && !Array.isArray(incoming.secret)
       ? incoming.secret
       : undefined
+  const previous = safeObject(existing.config)
+  if (existing.type === 's3' && previous.pathStyle === undefined) previous.pathStyle = false
   return {
     type: (incoming.type ?? existing.type) as BackupTargetInput['type'],
     name: incoming.name ?? existing.name,
     enabled: incoming.enabled ?? existing.enabled === 1,
-    config: { ...safeObject(existing.config), ...config },
+    config: { ...previous, ...config },
     ...(secret ? { secret } : {}),
   }
 }
@@ -314,17 +354,6 @@ function safeObject(raw: string): Record<string, unknown> {
   }
 }
 
-function mergeSecret(
-  current: Record<string, string>,
-  incoming: NonNullable<BackupTargetInput['secret']>,
-): Record<string, string> {
-  const out = { ...current }
-  for (const [k, v] of Object.entries(incoming)) {
-    if (typeof v === 'string' && v.trim()) out[k] = v
-  }
-  return out
-}
-
 function pickSecret(body: BackupTargetInput): Record<string, string> {
   const out: Record<string, string> = {}
   const keys = body.type === 's3' ? ['accessKeyId', 'secretAccessKey'] : ['password']
@@ -335,7 +364,7 @@ function pickSecret(body: BackupTargetInput): Record<string, string> {
   return out
 }
 
-function normalizeConfig(body: BackupTargetInput): Record<string, unknown> {
+function normalizeConfig(body: BackupTargetInput): BackupTargetConfig {
   const c = body.config ?? {}
   const mode = 'archive'
   if (body.type === 's3') {
@@ -433,14 +462,16 @@ function validateInputShape(body: Partial<BackupTargetInput>): void {
 function assertRequiredSecret(
   type: BackupTargetInput['type'],
   secret: Record<string, string>,
+  confirmation?: { destinationChanged: boolean },
 ): void {
+  const code = confirmation ? 'backup_reauth_required' : 'bad_request'
   if (type === 's3') {
     if (!secret.accessKeyId?.trim() || !secret.secretAccessKey?.trim()) {
-      throw ApiError.badRequest('Enter an Access Key and Secret Key')
+      throw new ApiError(400, code, 'Enter an Access Key and Secret Key', confirmation)
     }
     return
   }
-  if (!secret.password?.trim()) throw ApiError.badRequest('Enter a password')
+  if (!secret.password?.trim()) throw new ApiError(400, code, 'Enter a password', confirmation)
 }
 
 function assertConfigString(value: unknown, label: string, maxLength: number): void {

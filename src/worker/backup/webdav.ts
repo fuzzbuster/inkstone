@@ -24,7 +24,7 @@ function authHeader(config: WebdavConfig, secret: WebdavSecret): string {
   return `Basic ${btoa(bin)}`
 }
 
-function baseUrl(config: WebdavConfig): URL {
+export function webdavBaseUrl(config: WebdavConfig): URL {
   const raw = (config.url ?? '').trim()
   if (!raw) throw new Error('Enter a WebDAV URL')
   const url = parseBackupEndpoint(raw, "WebDAV address")
@@ -45,7 +45,9 @@ function childUrl(base: URL, relative: string): string {
     .split('/')
     .filter(Boolean)
     .map((s) => encodeURIComponent(s))
-  return new URL(base.pathname + segments.join('/'), base.origin).toString()
+  const child = new URL(base.origin)
+  child.pathname = base.pathname + segments.join('/')
+  return child.href
 }
 
 const WEBDAV_REDIRECTS = new Set([301, 302, 307, 308])
@@ -128,7 +130,7 @@ export async function webdavDeliver(
   snapshot: Snapshot,
   signal?: AbortSignal,
 ): Promise<DeliverResult> {
-  const base = baseUrl(config)
+  const base = webdavBaseUrl(config)
   const auth = authHeader(config, secret)
   const prefix = normalizeBackupPrefix(config.prefix ?? '')
   const target = [prefix, backupArchivePath(snapshot)].filter(Boolean).join('/')
@@ -196,7 +198,7 @@ export async function webdavTest(
 ): Promise<TestConnectionResult> {
   const started = Date.now()
   try {
-    const base = baseUrl(config)
+    const base = webdavBaseUrl(config)
     const auth = authHeader(config, secret)
 
     const probe = await webdavFetch(base.toString(), {
@@ -291,7 +293,7 @@ export async function webdavDeleteArchive(
   archivePath: string,
   signal?: AbortSignal,
 ): Promise<void> {
-  const base = baseUrl(config)
+  const base = webdavBaseUrl(config)
   const path = [normalizeBackupPrefix(config.prefix ?? ''), archivePath].filter(Boolean).join('/')
   const response = await webdavFetch(childUrl(base, path), {
     method: 'DELETE',

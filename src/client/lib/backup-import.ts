@@ -139,7 +139,7 @@ async function selectLatestCompleteBackup(files: readonly File[]): Promise<Backu
     const legacyPath = /(?:^|\/)snapshots\/\d{8}-\d{6}-\d{3}\/manifest\.json$/i.test(path)
     const directory = path.slice(0, path.lastIndexOf('/') + 1)
     const siblingComplete = byPath.get(`${directory}complete`.toLowerCase())
-    if (file.size > LIMITS.importUploadMaxBytes) {
+    if (file.size > LIMITS.backupFolderManifestMaxBytes) {
       if (legacyPath || siblingComplete) {
         throw new Error(t('settings.backup_manifest_invalid', { value0: path }))
       }

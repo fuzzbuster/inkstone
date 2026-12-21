@@ -1,14 +1,17 @@
 import { OAuthError, OAuthProvider } from '@cloudflare/workers-oauth-provider'
 import { WorkerEntrypoint } from 'cloudflare:workers'
 import { createMcpHandler } from 'agents/mcp/server'
+import { MCP_SUPPORTED_SCOPES } from '@shared/mcp-scopes'
 import { createApp } from '../app'
 import { initializeDatabase } from '../db/schema'
 import type { Env } from '../env'
+import { ApiError } from '../lib/errors'
 import { consumeAttemptBudget, ThrottleError } from '../lib/throttle'
 import { verifyMcpApiKey } from './api-keys'
 import { getMcpCredentialIdentity } from './credentials'
+import { limitMcpRequest } from './request'
 import { createInkstoneMcpServer, type McpAuthProps } from './server'
-import { isMcpEnabled, MCP_SUPPORTED_SCOPES } from './settings'
+import { isMcpEnabled } from './settings'
 
 const app = createApp()
 
@@ -55,7 +58,15 @@ export class InkstoneMcpApi extends WorkerEntrypoint<Env, McpAuthProps> {
         ])],
       },
     )
-    return handler(request, this.env, this.ctx)
+    try {
+      return await handler(await limitMcpRequest(request), this.env, this.ctx)
+    } catch (error) {
+      if (!(error instanceof ApiError)) throw error
+      return Response.json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: error.message } }, {
+        status: error.status,
+        headers: { 'Access-Control-Allow-Origin': origin, 'Cache-Control': 'no-store' },
+      })
+    }
   }
 }
 
@@ -96,12 +107,13 @@ function providerForOrigin(origin: string, env: Env): OAuthProvider<Env> {
     accessTokenTTL: 60 * 60,
     refreshTokenTTL: 30 * 24 * 60 * 60,
     clientRegistrationTTL: 90 * 24 * 60 * 60,
-    tokenExchangeCallback: async ({ userId, props }) => {
+    tokenExchangeCallback: async ({ userId, props, requestedScope }) => {
       const user = await getMcpCredentialIdentity(env.DB, userId)
       if (!isAuthProps(props) || props.userId !== userId ||
           !user || (props.credentialVersion ?? null) !== user.credential_version) {
         throw new OAuthError('invalid_grant', { description: 'Inkstone credentials changed. Authorize again.' })
       }
+      return { accessTokenProps: { ...props, scopes: props.scopes.filter((scope) => requestedScope.includes(scope)) } }
     },
     // Static API keys let small or generic MCP clients authenticate with a
     // plain `Authorization: Bearer ink_...` header instead of running the

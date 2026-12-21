@@ -126,7 +126,7 @@ export function parseMarkdownBackupManifest(value: unknown): MarkdownBackupManif
     if (typeof raw.title !== 'string' || raw.title.length > 512) return null
     if (
       !isSafeSize(raw.bytes) ||
-      raw.bytes > LIMITS.importUploadMaxBytes ||
+      raw.bytes > LIMITS.importBackupNoteMaxBytes ||
       typeof raw.sha256 !== 'string' ||
       !HASH_RE.test(raw.sha256)
     ) return null

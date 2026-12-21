@@ -18,6 +18,7 @@ import { broadcastUserCursor } from '../lib/notify'
 import { hashPassword } from '../lib/password'
 import { consumeAttemptBudget, ThrottleError } from '../lib/throttle'
 import { runIdempotent } from './operations'
+import { MCP_ATTACHMENT_MAX_BYTES } from './request'
 import { rewriteTagInNotes } from '../routes/tags'
 import { createMcpNote, editMcpNote, organizeMcpNote, type McpWriteContext } from './writes'
 
@@ -779,6 +780,7 @@ export async function uploadMcpAttachment(
   } catch {
     throw ApiError.badRequest('data must be valid base64')
   }
+  if (bytes.byteLength > MCP_ATTACHMENT_MAX_BYTES) throw ApiError.tooLarge('The MCP attachment exceeds 8 MiB')
   const digest = await sha256Hex(bytes)
   return runIdempotent({
     db: context.env.DB,

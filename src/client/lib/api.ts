@@ -1,11 +1,13 @@
 import { CLIENT_HEADER } from '@shared/constants'
 import type { MarkdownBackupManifest } from '@shared/backup-format'
+import type { McpScope } from '@shared/mcp-scopes'
 import type {
   AppLocale,
   Attachment,
   AttachmentWithUsage,
   BackupRun,
   BackupTarget,
+  BackupTargetEditInput,
   BackupTargetInput,
   BackupTargetPatchInput,
   Backlink,
@@ -441,7 +443,7 @@ export const api = {
     patch: (id: string, body: BackupTargetPatchInput) =>
       request<BackupTarget>(`/api/backup/targets/${id}`, { method: 'PATCH', body }),
     remove: (id: string) => request<{ ok: true }>(`/api/backup/targets/${id}`, { method: 'DELETE' }),
-    test: (id: string, body: Partial<BackupTargetInput> = {}) =>
+    test: (id: string, body: BackupTargetEditInput = {}) =>
       request<TestConnectionResult>(`/api/backup/targets/${id}/test`, { method: 'POST', body }),
     testDraft: (body: BackupTargetInput) =>
       request<TestConnectionResult>('/api/backup/test', { method: 'POST', body }),
@@ -472,8 +474,8 @@ export const api = {
     }>('/api/mcp', { method: 'PUT', body }),
     revokeGrant: (id: string) => request<{ ok: true }>(`/api/mcp/grants/${encodeURIComponent(id)}`, { method: 'DELETE' }),
     revokeAllGrants: () => request<{ ok: true; revoked: number }>('/api/mcp/grants/revoke-all', { method: 'POST' }),
-    createKey: (name: string) =>
-      request<{ key: McpApiKey; token: string }>('/api/mcp/keys', { method: 'POST', body: { name } }),
+    createKey: (name: string, scopes: McpScope[]) =>
+      request<{ key: McpApiKey; token: string }>('/api/mcp/keys', { method: 'POST', body: { name, scopes } }),
     revokeKey: (id: string) =>
       request<{ ok: true }>(`/api/mcp/keys/${encodeURIComponent(id)}`, { method: 'DELETE' }),
     aiSearch: {

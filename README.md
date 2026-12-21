@@ -39,6 +39,8 @@ Every new account receives two starter notes: English and Simplified Chinese, or
 | Portability | JSON and ZIP exports, directly readable **Markdown**, attachment export, and **manual or scheduled WebDAV/S3 backups** |
 | Interface | **Desktop and mobile layouts**, **dark/light themes**, accent colors, Simplified Chinese, English, Vietnamese, and owner-only update notifications |
 
+New MCP API keys default to read access. Grant `notes:share` to manage public links and `attachments:delete` to permanently remove attachments. Reconnect OAuth clients or issue new API keys with these permissions when needed. MCP accepts requests up to 12 MiB and attachments up to 8 MiB.
+
 ## Drawings in notes
 
 Choose **New drawing** beside **New note** or in the command palette to create a drawing-only note that opens directly on the canvas. Save keeps the canvas open; close it to return to the read-only preview, where normal note actions such as sharing and version history are available.

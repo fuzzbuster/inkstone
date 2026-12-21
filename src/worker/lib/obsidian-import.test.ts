@@ -9,8 +9,8 @@ import {
   stripObsidianComments,
 } from './obsidian-import'
 
-function entry(path: string): { path: string; data: Uint8Array } {
-  return { path, data: new Uint8Array([1, 2, 3]) }
+function entry(path: string) {
+  return { path, read: async () => new Uint8Array([1, 2, 3]) }
 }
 
 describe('findObsidianAsset', () => {

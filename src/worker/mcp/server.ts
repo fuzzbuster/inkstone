@@ -12,7 +12,8 @@ import {
   readMcpNote,
   searchMcpNotes,
 } from './retrieval'
-import { getMcpPreferences, MCP_SCOPES } from './settings'
+import { MCP_SCOPES, mcpScopeEnabled, type McpScope } from '@shared/mcp-scopes'
+import { getMcpPreferences } from './settings'
 import {
   bulkOrganizeMcpNotes,
   createMcpFolder,
@@ -49,6 +50,7 @@ import {
   trashMcpNote,
   type McpWriteContext,
 } from './writes'
+import { MCP_ATTACHMENT_MAX_BYTES } from './request'
 
 export interface McpAuthProps {
   userId: string
@@ -71,7 +73,7 @@ Find and cite notes: Note IDs identify notes; titles can repeat. A private note 
 
 Work with content: Markdown is the source of truth. Use get_note_context for links, get_note_properties for typed front matter, and the version tools for history. Before editing or organizing, identify the exact note and read its current revision; use the required expected_rev or expected_updated_at for guarded writes. Prefer exact replace or section edits over replace_all. Preview tag renames or deletions and folder removal before applying them. Use a new operation_id for each distinct write; reuse it only to retry the identical request. If a revision conflicts, reread before deciding what to change.
 
-Respect access: Reads require notes:read; most writes require notes:write; moving a note to trash requires separately granted notes:trash and is reversible. A /s/<slug> URL is a public share, possibly password protected or expiring. Use get_note_share to inspect a share, and create or change public sharing only when the user explicitly asks. Read attachments in chunks; uploads have storage, quota, and rate limits. Backup tools can run existing targets but cannot reveal or change credentials. Permanent purge and account or authentication management are not exposed.`
+Respect access: Reads require notes:read. Edits require notes:write. Moving notes to the trash requires notes:trash. Managing public links requires notes:share. Permanently deleting attachments requires attachments:delete. A /s/<slug> URL is a public share, possibly password protected or expiring. Create or change public sharing only when the user explicitly asks. Read attachments in chunks. Backup tools can run existing targets. Account and authentication management are available in Inkstone settings.`
 
 const generalOutputSchema = z.object({ data: z.record(z.string(), z.unknown()) })
 const operationId = z.string().min(8).max(128).describe('Stable UUID or unique request key; reuse only for an exact retry')
@@ -780,7 +782,7 @@ export function createInkstoneMcpServer(options: InkstoneMcpServerOptions): McpS
         note_id: noteId.nullable().optional(),
         filename: z.string().trim().min(1).max(180),
         mime: z.string().trim().min(1).max(255),
-        data: z.string().min(1).max(36_000_000),
+        data: z.string().min(1).max(Math.ceil(MCP_ATTACHMENT_MAX_BYTES / 3) * 4),
       }),
       outputSchema: generalOutputSchema,
       annotations: writeAnnotations(true),
@@ -804,7 +806,7 @@ export function createInkstoneMcpServer(options: InkstoneMcpServerOptions): McpS
       outputSchema: generalOutputSchema,
       annotations: { ...writeAnnotations(true), destructiveHint: true },
     },
-    async (input, ctx) => writeTool(ctx, options, MCP_SCOPES.write, () => deleteMcpAttachment(library, {
+    async (input, ctx) => writeTool(ctx, options, MCP_SCOPES.deleteAttachment, () => deleteMcpAttachment(library, {
       operationId: input.operation_id,
       attachmentId: input.attachment_id,
     })),
@@ -926,7 +928,7 @@ export function createInkstoneMcpServer(options: InkstoneMcpServerOptions): McpS
       outputSchema: generalOutputSchema,
       annotations: writeAnnotations(true),
     },
-    async (input, ctx) => writeTool(ctx, options, MCP_SCOPES.write, () => createMcpShare(library, {
+    async (input, ctx) => writeTool(ctx, options, MCP_SCOPES.share, () => createMcpShare(library, {
       operationId: input.operation_id,
       noteId: input.note_id,
       password: input.password,
@@ -945,7 +947,7 @@ export function createInkstoneMcpServer(options: InkstoneMcpServerOptions): McpS
       outputSchema: generalOutputSchema,
       annotations: { ...writeAnnotations(true), destructiveHint: true },
     },
-    async (input, ctx) => writeTool(ctx, options, MCP_SCOPES.write, () => revokeMcpShare(library, {
+    async (input, ctx) => writeTool(ctx, options, MCP_SCOPES.share, () => revokeMcpShare(library, {
       operationId: input.operation_id,
       noteId: input.note_id,
     })),
@@ -969,25 +971,22 @@ async function customTool(
 async function writeTool(
   ctx: ServerContext,
   options: InkstoneMcpServerOptions,
-  scope: string,
+  scope: McpScope,
   callback: () => Promise<unknown>,
 ) {
   return safeTool(async () => {
     requireScope(ctx, options.auth, scope)
     const preferences = await getMcpPreferences(options.env.DB, options.auth.userId)
-    if (scope === MCP_SCOPES.write && !preferences.writeEnabled) {
-      throw ApiError.forbidden('MCP writes are disabled in Inkstone settings')
-    }
-    if (scope === MCP_SCOPES.trash && !preferences.trashEnabled) {
-      throw ApiError.forbidden('MCP trash access is disabled in Inkstone settings')
-    }
+    if (!mcpScopeEnabled(scope, preferences)) throw ApiError.forbidden('This MCP permission is disabled in Inkstone settings')
     return structuredData(await callback())
   })
 }
 
 function requireScope(ctx: ServerContext, fallback: McpAuthProps, required: string): void {
-  const scopes = ctx.http?.authInfo?.scopes?.length ? ctx.http.authInfo.scopes : fallback.scopes
-  if (!scopes.includes(required)) throw ApiError.forbidden(`OAuth scope required: ${required}`)
+  const scopes = ctx.http?.authInfo?.scopes ?? fallback.scopes
+  if (!scopes.includes(required) || !fallback.scopes.includes(required)) {
+    throw ApiError.forbidden(`MCP scope required: ${required}`)
+  }
 }
 
 async function safeTool(callback: () => Promise<ReturnType<typeof structured> | ReturnType<typeof structuredData>>) {

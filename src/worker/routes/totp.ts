@@ -2,7 +2,7 @@ import { Hono } from 'hono'
 import type { AppBindings } from '../env'
 import { ApiError } from '../lib/errors'
 import { requireCurrentPassword } from '../lib/reauth'
-import { readJson } from '../lib/request'
+import { readJson, requestClientIp } from '../lib/request'
 import { loadUser, sessionInfo } from '../lib/session-info'
 import {
   cancelTotpSetup,
@@ -21,6 +21,7 @@ totpRoutes.post('/login', async (c) => {
   const body = await readJson<{ challengeToken?: unknown; code?: unknown }>(c, 4096)
   const result = await completeTotpLogin({
     env: c.env,
+    clientIp: requestClientIp(c),
     challengeToken: body.challengeToken,
     code: body.code,
   })

@@ -2,11 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, CloudUpload, ExternalLink, HardDrive, Loader2, MoreHorizontal, Plus, Server, Trash2, Zap, } from 'lucide-react';
 import { backupHistoryLimit } from '@shared/backup-schedule';
 import { BACKUP_ARCHIVE_PERIODS, LIMITS } from '@shared/constants';
-import type { BackupRun, BackupSchedule, BackupTarget, BackupTargetInput, BackupTargetType, TestConnectionResult, } from '@shared/types';
+import type { BackupRun, BackupSchedule, BackupTarget, BackupTargetEditInput, BackupTargetInput, BackupTargetType, TestConnectionResult, } from '@shared/types';
 import { cn } from '../../lib/cn';
 import { api, ApiError } from '../../lib/api';
 import { formatBytes, formatDuration } from '../../lib/time';
 import { useRelativeTime } from '../../lib/hooks';
+import { IS_DEMO_MODE } from '../../lib/runtime';
 import { Badge, Button, IconButton } from '../../components/primitives';
 import { Checkbox, Field, Input, Select, Segmented, SettingRow, Switch } from '../../components/form';
 import { Modal, Tooltip, confirm } from '../../components/overlay';
@@ -339,20 +340,31 @@ function TargetForm({ target, onClose, onSaved, }: {
         endpoint: String(config.endpoint ?? ''),
         region: String(config.region ?? 'auto'),
         bucket: String(config.bucket ?? ''),
-        prefix: String(config.prefix ?? 'inkstone'),
-        pathStyle: config.pathStyle !== false,
+        prefix: String(config.prefix ?? (target ? '' : 'inkstone')),
+        pathStyle: target?.type === 's3' ? config.pathStyle === true : config.pathStyle !== false,
         url: String(config.url ?? ''),
         username: String(config.username ?? ''),
     });
     const [secret, setSecret] = useState({ accessKeyId: '', secretAccessKey: '', password: '' });
+    const [currentPassword, setCurrentPassword] = useState('');
+    const [confirmation, setConfirmation] = useState<{ destination: string; accessKeyId?: string } | null>(null);
     const [saving, setSaving] = useState(false);
     const [testing, setTesting] = useState(false);
     const [result, setResult] = useState<TestConnectionResult | null>(null);
     const [activePreset, setActivePreset] = useState<string | null>(null);
     const actionRef = useRef(false);
     const toast = useUi((s) => s.toast);
-    const canKeepSecret = Boolean(target?.hasSecret && type === target.type);
+    const destination = JSON.stringify(type === 's3'
+        ? [type, form.endpoint, form.region, form.bucket, form.pathStyle, form.prefix]
+        : [type, form.url, form.username, form.prefix]);
+    const changedType = Boolean(target && type !== target.type);
+    const requiresCurrentPassword = (changedType && !IS_DEMO_MODE) || (
+        confirmation?.destination === destination &&
+        (confirmation.accessKeyId === undefined || confirmation.accessKeyId === secret.accessKeyId)
+    );
+    const canKeepSecret = Boolean(target?.hasSecret && !changedType && !requiresCurrentPassword);
     useEffect(() => setResult(null), [type, form, secret]);
+    useEffect(() => setCurrentPassword(''), [destination, requiresCurrentPassword]);
     const applyFields = (fields: BackupPreset['fields']) => {
         setForm((f) => ({
             ...f,
@@ -395,6 +407,15 @@ function TargetForm({ target, onClose, onSaved, }: {
             ? { accessKeyId: secret.accessKeyId, secretAccessKey: secret.secretAccessKey }
             : { password: secret.password },
     });
+    const editPayload = (payload: BackupTargetInput): BackupTargetEditInput =>
+        requiresCurrentPassword && currentPassword ? { ...payload, currentPassword } : payload;
+    const requestConfirmation = (error: unknown): boolean => {
+        if (!(error instanceof ApiError) || error.code !== 'backup_reauth_required')
+            return false;
+        const details = error.details as { destinationChanged?: boolean } | undefined;
+        setConfirmation({ destination, accessKeyId: details?.destinationChanged === false ? secret.accessKeyId : undefined });
+        return true;
+    };
     const save = async () => {
         if (actionRef.current)
             return;
@@ -402,13 +423,15 @@ function TargetForm({ target, onClose, onSaved, }: {
         setSaving(true);
         try {
             if (target)
-                await api.backup.patch(target.id, { ...buildPayload(), expectedUpdatedAt: target.updatedAt });
+                await api.backup.patch(target.id, { ...editPayload(buildPayload()), expectedUpdatedAt: target.updatedAt });
             else
                 await api.backup.create(buildPayload());
             toast({ title: target ? t("settings.backup_target_updated") : t("settings.backup_target_added"), tone: 'success' });
             await onSaved();
         }
         catch (err) {
+            if (requestConfirmation(err))
+                return;
             toast({
                 title: t("common.save_failed"),
                 description: err instanceof ApiError ? err.message : String(err),
@@ -416,6 +439,7 @@ function TargetForm({ target, onClose, onSaved, }: {
             });
         }
         finally {
+            setCurrentPassword('');
             actionRef.current = false;
             setSaving(false);
         }
@@ -428,14 +452,18 @@ function TargetForm({ target, onClose, onSaved, }: {
         setResult(null);
         try {
             const payload = buildPayload();
-            setResult(target
-                ? await api.backup.test(target.id, payload)
-                : await api.backup.testDraft(payload));
+            const tested = target
+                ? await api.backup.test(target.id, editPayload(payload))
+                : await api.backup.testDraft(payload);
+            setResult({ ...tested, message: translateServiceMessage(tested.message) });
         }
         catch (err) {
+            if (requestConfirmation(err))
+                return;
             setResult({ ok: false, message: err instanceof ApiError ? err.message : String(err) });
         }
         finally {
+            setCurrentPassword('');
             actionRef.current = false;
             setTesting(false);
         }
@@ -450,9 +478,9 @@ function TargetForm({ target, onClose, onSaved, }: {
           <Button variant="primary" loading={saving} disabled={testing} onClick={() => void save()}>{t("common.save")}</Button>
         </>}>
       <fieldset disabled={saving || testing} aria-busy={saving || testing} className="min-w-0 space-y-3.5 border-0 p-0">
-        {target && type !== target.type && (<div className="flex items-start gap-2 rounded-[var(--r-md)] border border-[color-mix(in_oklab,var(--warning)_28%,var(--border-subtle))] bg-[var(--bg-inset)] px-3 py-2 text-[11.5px] text-[var(--warning)]">
+        {(requiresCurrentPassword || changedType) && (<div role="status" className="flex items-start gap-2 rounded-[var(--r-md)] border border-[color-mix(in_oklab,var(--warning)_28%,var(--border-subtle))] bg-[var(--bg-inset)] px-3 py-2 text-[11.5px] text-[var(--warning)]">
             <AlertCircle size={13} className="mt-0.5 shrink-0"/>
-            <span>{t("settings.enter_the_complete_credentials_for_the_new_backup_type_after_switching_t")}</span>
+            <span>{requiresCurrentPassword ? t("settings.backup_confirm_destination") : t("settings.enter_the_complete_credentials_for_the_new_backup_type_after_switching_t")}</span>
           </div>)}
         <Field label={t("settings.type")}>
           <Segmented<BackupTargetType> value={type} onChange={selectType} options={[
@@ -552,11 +580,15 @@ function TargetForm({ target, onClose, onSaved, }: {
           <Input value={form.prefix} onChange={(e) => setForm({ ...form, prefix: e.target.value })} placeholder="inkstone"/>
         </Field>
 
+        {requiresCurrentPassword && (<Field label={t("settings.backup_inkstone_password")} required>
+          <Input type="password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} required autoComplete="current-password"/>
+        </Field>)}
+
         {result && (<div role={result.ok ? 'status' : 'alert'} className={cn('flex items-start gap-2 rounded-[var(--r-md)] px-3 py-2.5 text-[12px] leading-relaxed', result.ok
                 ? 'bg-[color-mix(in_oklab,var(--success)_12%,transparent)] text-[var(--success)]'
                 : 'bg-[color-mix(in_oklab,var(--danger)_11%,transparent)] text-[var(--danger)]')}>
             {result.ok ? (<CheckCircle2 size={13} className="mt-px shrink-0"/>) : (<AlertCircle size={13} className="mt-px shrink-0"/>)}
-            <span>{translateServiceMessage(result.message)}</span>
+            <span>{result.message}</span>
           </div>)}
       </fieldset>
     </Modal>);

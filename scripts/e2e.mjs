@@ -66,14 +66,14 @@ function makeClient() {
 
 const MCP_REDIRECT_URI = 'http://127.0.0.1:1/callback'
 
-async function authorizeMcp(clientId, cookie) {
+async function authorizeMcp(clientId, cookie, requested = ['notes:read'], selected = requested) {
   const verifier = `${crypto.randomUUID()}${crypto.randomUUID()}`
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))
   const query = new URLSearchParams({
     client_id: clientId,
     redirect_uri: MCP_REDIRECT_URI,
     response_type: 'code',
-    scope: 'notes:read',
+    scope: requested.join(' '),
     code_challenge: Buffer.from(digest).toString('base64url'),
     code_challenge_method: 'S256',
   })
@@ -82,10 +82,12 @@ async function authorizeMcp(clientId, cookie) {
   const csrfCookie = getSetCookie(consent).find((value) => value.startsWith('inkstone_mcp_csrf='))?.split(';')[0]
   await consent.body?.cancel()
   if (!consent.ok || !csrfCookie) throw new Error(`MCP consent page failed with HTTP ${consent.status}`)
+  const form = new URLSearchParams({ csrf: csrfCookie.split('=')[1], decision: 'approve' })
+  for (const scope of selected) form.append('scope', scope)
   const decision = await fetch(url, {
     method: 'POST',
     headers: { Cookie: `${cookie}; ${csrfCookie}`, Origin: BASE },
-    body: new URLSearchParams({ csrf: csrfCookie.split('=')[1], decision: 'approve', scope: 'notes:read' }),
+    body: form,
     redirect: 'manual',
   })
   const location = decision.headers.get('Location')
@@ -99,20 +101,33 @@ async function mcpToken(body) {
   return { status: response.status, data: await response.json().catch(() => null) }
 }
 
-async function mcpInitialize(token) {
-  const response = await fetch(`${BASE}/mcp`, {
+function mcpRequest(token, body) {
+  return fetch(`${BASE}/mcp`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${token}`,
       Accept: 'application/json, text/event-stream',
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {
-      protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'Inkstone e2e', version: '1.0.0' },
-    } }),
+    body: JSON.stringify(body),
   })
+}
+
+async function mcpInitialize(token) {
+  const response = await mcpRequest(token, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {
+      protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'Inkstone e2e', version: '1.0.0' },
+  } })
   await response.body?.cancel()
   return response.status
+}
+
+async function mcpTool(token, name, args) {
+  const response = await mcpRequest(token, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } })
+  const text = await response.text()
+  const message = response.headers.get('content-type')?.includes('text/event-stream')
+    ? text.split('\n').find((line) => line.startsWith('data: '))?.slice(6)
+    : text
+  return message ? JSON.parse(message).result : null
 }
 
 async function importJson(client, bundle, filename = 'inkstone-export.json') {
@@ -1627,6 +1642,51 @@ console.log('[concurrent settings merge]')
     settingsDelta.status === 200 && settingsDelta.data?.settingsChanged === true)
 }
 
+console.log('[MCP request limits and delegated permissions]')
+{
+  const readOnly = await owner.req('POST', '/api/mcp/keys', { name: 'Read-only test' })
+  const editor = await owner.req('POST', '/api/mcp/keys', { name: 'Editor test', scopes: ['notes:write'] })
+  const manager = await owner.req('POST', '/api/mcp/keys', {
+    name: 'Share and attachment manager', scopes: ['notes:share', 'attachments:delete'],
+  })
+  check('new MCP keys default to read access', readOnly.status === 201 && readOnly.data?.key.scopes.join(' ') === 'notes:read')
+
+  const batch = Array.from({ length: 17 }, (_, id) => ({ jsonrpc: '2.0', id, method: 'ping' }))
+  const bounded = await mcpRequest(readOnly.data?.token, batch)
+  check('MCP rejects batches beyond 16 messages', bounded.status === 413)
+  await bounded.body?.cancel()
+
+  const note = await owner.req('POST', '/api/notes', { title: 'MCP permission fixture', content: 'Disposable note' })
+  const upload = await mcpTool(editor.data?.token, 'upload_attachment', {
+    operation_id: crypto.randomUUID(), note_id: note.data.id, filename: 'fixture.txt', mime: 'text/plain',
+    data: Buffer.from('Disposable attachment').toString('base64'),
+  })
+  const attachmentId = upload?.structuredContent?.data?.id
+  check('MCP edit grant can upload an attachment', Boolean(attachmentId))
+  const deletedByEditor = await mcpTool(editor.data?.token, 'delete_attachment', {
+    operation_id: crypto.randomUUID(), attachment_id: attachmentId,
+  })
+  check('MCP edit grant cannot permanently delete attachments', deletedByEditor?.isError === true && deletedByEditor.content[0]?.text.includes('attachments:delete'))
+  const sharedByEditor = await mcpTool(editor.data?.token, 'create_note_share', {
+    operation_id: crypto.randomUUID(), note_id: note.data.id,
+  })
+  check('MCP edit grant cannot publish a note', sharedByEditor?.isError === true && sharedByEditor.content[0]?.text.includes('notes:share'))
+
+  const shared = await mcpTool(manager.data?.token, 'create_note_share', {
+    operation_id: crypto.randomUUID(), note_id: note.data.id,
+  })
+  const share = await owner.req('GET', `/api/share/${note.data.id}`)
+  check('MCP share grant can publish a note', shared?.isError !== true && Boolean(share.data?.share?.slug))
+  const deleted = await mcpTool(manager.data?.token, 'delete_attachment', {
+    operation_id: crypto.randomUUID(), attachment_id: attachmentId,
+  })
+  const removed = await owner.req('GET', `/api/files/${attachmentId}`)
+  check('MCP attachment deletion grant can remove a file', deleted?.isError !== true && removed.status === 404)
+  await owner.req('DELETE', `/api/share/${note.data.id}`)
+  await owner.req('DELETE', `/api/notes/${note.data.id}`)
+  await owner.req('DELETE', `/api/notes/${note.data.id}/purge`)
+}
+
 console.log('[change password kicks other devices]')
 {
   const deviceB = makeClient()
@@ -1685,6 +1745,13 @@ console.log('[change password kicks other devices]')
   check('a new MCP key authenticates after a password change', freshKey.status === 201 && (await mcpInitialize(freshKey.data.token)) === 200)
   const freshGrant = await mcpToken({ ...await authorizeMcp(clientId, deviceB.jar.cookie), grant_type: 'authorization_code' })
   check('a new OAuth grant authenticates after a password change', freshGrant.status === 200 && (await mcpInitialize(freshGrant.data.access_token)) === 200)
+  const requestedShare = ['notes:read', 'notes:share']
+  const readConsent = await authorizeMcp(clientId, deviceB.jar.cookie, requestedShare, ['notes:read'])
+  const readGrant = await mcpToken({ ...readConsent, grant_type: 'authorization_code' })
+  const shareConsent = await authorizeMcp(clientId, deviceB.jar.cookie, requestedShare)
+  const shareGrant = await mcpToken({ ...shareConsent, grant_type: 'authorization_code' })
+  check('OAuth grants only approved share access', readGrant.status === 200 && shareGrant.status === 200
+    && readGrant.data?.scope === 'notes:read' && shareGrant.data?.scope?.split(' ').includes('notes:share'))
 
   const oldPw = await owner.req('POST', '/api/auth/login', { username: 'owner-1', password: 'supersecret99' })
   check('old password rejected', oldPw.status === 401)

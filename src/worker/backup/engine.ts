@@ -340,24 +340,15 @@ async function updateTargetStates(
 }
 
 export async function testTarget(
-  env: Env,
-  target: TargetRow,
-  overrideSecret?: S3Secret & WebdavSecret,
+  target: Pick<BackupTarget, 'type' | 'config'>,
+  secret: S3Secret & WebdavSecret,
 ): Promise<TestConnectionResult> {
-  const config = safeParse(target.config)
-  const secret =
-    overrideSecret ??
-    (target.secret ? await decryptSecret<S3Secret & WebdavSecret>(env, target.id, target.secret) : null)
-
-  if (!secret) {
-    return { ok: false, message: 'Enter credentials before testing' }
-  }
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), TEST_TIMEOUT_MS)
   try {
     return target.type === 's3'
-      ? await s3Test(config, secret, controller.signal)
-      : await webdavTest(config, secret, controller.signal)
+      ? await s3Test(target.config as S3Config, secret, controller.signal)
+      : await webdavTest(target.config as WebdavConfig, secret, controller.signal)
   } finally {
     clearTimeout(timer)
   }

@@ -10,6 +10,7 @@ const nodeTests = [
   'src/worker/lib/obsidian-import.test.ts',
   'tests/attachment-references.test.ts',
   'tests/auth-password.test.ts',
+  'tests/backup-credentials.test.ts',
   'tests/backup-retention.test.ts',
   'tests/export-lease.test.ts',
   'tests/folder-promotion.test.ts',

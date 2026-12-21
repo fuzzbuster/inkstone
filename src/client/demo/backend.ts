@@ -997,7 +997,7 @@ export function createDemoBackend(): DemoBackend {
       return apiError(413, 'payload_too_large', `The import cannot contain more than ${LIMITS.importFilesMax} files`)
     }
     if (files.reduce((total, file) => total + file.size, 0) > LIMITS.importUploadMaxBytes) {
-      return apiError(413, 'payload_too_large', 'The import upload cannot exceed 64 MB')
+      return apiError(413, 'payload_too_large', `The import upload cannot exceed ${LIMITS.importUploadMaxBytes / (1024 * 1024)} MB`)
     }
     const result: ImportResult = {
       createdNotes: 0,
@@ -1026,7 +1026,7 @@ export function createDemoBackend(): DemoBackend {
           )
         } else if (value.name.toLowerCase().endsWith('.json')) {
           if (value.size > LIMITS.importBundleMaxBytes) {
-            throw new Error('The export file cannot exceed 32 MB')
+            throw new Error(`The export file cannot exceed ${LIMITS.importBundleMaxBytes / (1024 * 1024)} MB`)
           }
           await importBundle(state, JSON.parse(await value.text()), result)
         } else {

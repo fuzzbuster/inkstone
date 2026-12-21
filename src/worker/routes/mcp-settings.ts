@@ -1,4 +1,5 @@
 import { Hono } from 'hono'
+import { isMcpScope, MCP_SUPPORTED_SCOPES } from '@shared/mcp-scopes'
 import type { AppBindings } from '../env'
 import { ApiError } from '../lib/errors'
 import { JSON_BODY_LIMITS, readJson } from '../lib/request'
@@ -91,10 +92,14 @@ mcpSettingsRoutes.put('/', async (c) => {
 mcpSettingsRoutes.post('/keys', async (c) => {
   const user = c.get('user')
   if (!await isMcpEnabled(c.env.DB)) throw ApiError.conflict('MCP is disabled')
-  const body = await readJson<{ name?: unknown }>(c, JSON_BODY_LIMITS.small)
+  const body = await readJson<{ name?: unknown; scopes?: unknown }>(c, JSON_BODY_LIMITS.small)
   const name = typeof body.name === 'string' ? body.name.trim() : ''
   if (!name || name.length > 80) throw ApiError.badRequest('name must be 1-80 characters')
-  const created = await createMcpApiKey(c.env.DB, user.id, c.get('sessionId'), name)
+  const scopes = body.scopes ?? []
+  if (!Array.isArray(scopes) || scopes.length > MCP_SUPPORTED_SCOPES.length || !scopes.every(isMcpScope)) {
+    throw ApiError.badRequest('scopes must contain supported MCP permissions')
+  }
+  const created = await createMcpApiKey(c.env.DB, user.id, c.get('sessionId'), name, scopes)
   return c.json({ key: created.record, token: created.token }, 201)
 })
 

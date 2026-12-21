@@ -13,6 +13,7 @@ import {
   MARKDOWN_BACKUP_VERSION,
 } from '@shared/backup-format'
 import { APP_VERSION, LIMITS } from '@shared/constants'
+import { assertImportJsonShape } from '@shared/import-json'
 import { extractAttachmentIds, rewriteAttachmentReferences } from '@shared/markdown-utils'
 import { truncateText } from '@shared/text-utils'
 import type { ExportBundle } from '@shared/types'
@@ -227,8 +228,8 @@ export async function buildSnapshot(env: Env, userId: string): Promise<Snapshot>
     'application/json; charset=utf-8',
     'manifest',
   )
-  if (manifestFile.byteLength > LIMITS.importUploadMaxBytes) {
-    throw new Error(`The backup manifest exceeds ${formatBytes(LIMITS.importUploadMaxBytes)}`)
+  if (manifestFile.byteLength > LIMITS.backupFolderManifestMaxBytes) {
+    throw new Error(`The backup manifest exceeds ${formatBytes(LIMITS.backupFolderManifestMaxBytes)}`)
   }
   const completeFile = await staticFile(
     backupCompletePath(stamp),
@@ -388,8 +389,13 @@ function assertArchiveSizesCanBeRestored(
   }
 }
 
-export function assertBundleCanBeRestored(bundle: Uint8Array): void {
+function assertBundleCanBeRestored(bundle: Uint8Array): void {
   assertBundleByteLengthCanBeRestored(bundle.byteLength)
+  try {
+    assertImportJsonShape(new TextDecoder().decode(bundle))
+  } catch (error) {
+    throw ApiError.tooLarge(error instanceof Error ? error.message : String(error))
+  }
 }
 
 function assertBundleByteLengthCanBeRestored(byteLength: number): void {

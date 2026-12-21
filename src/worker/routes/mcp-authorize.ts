@@ -8,7 +8,8 @@ import type { Context } from 'hono'
 import { getCookie, setCookie } from 'hono/cookie'
 import { LIMITS } from '@shared/constants'
 import { APP_LOCALES, isAppLocale, resolveAppLocale } from '@shared/locale'
-import type { AppLocale } from '@shared/types'
+import { isMcpScope, MCP_SCOPES } from '@shared/mcp-scopes'
+import type { AppLocale, McpPreferences } from '@shared/types'
 import type { AppBindings } from '../env'
 import { getMcpCredentialIdentity } from '../mcp/credentials'
 import { ApiError } from '../lib/errors'
@@ -18,8 +19,6 @@ import {
   getMcpPreferences,
   grantedMcpScopes,
   isMcpEnabled,
-  MCP_SCOPES,
-  MCP_SUPPORTED_SCOPES,
 } from '../mcp/settings'
 
 const CSRF_COOKIE = 'inkstone_mcp_csrf'
@@ -59,6 +58,7 @@ mcpAuthorizeRoutes.get('/authorize', async (c) => {
         action: new URL(c.req.url).pathname + new URL(c.req.url).search,
         locale,
         currentUrl: c.req.url,
+        preferences: await getMcpPreferences(c.env.DB, user.id),
       })
     : loginPage(client.clientName || copy.mcpClient, locale, c.req.url), 200)
 })
@@ -95,11 +95,9 @@ mcpAuthorizeRoutes.post('/authorize', async (c) => {
   }
   const client = await c.env.OAUTH_PROVIDER!.lookupClient(parsed.clientId)
   if (!client) return html(c, errorPage(copy.unknownClient, locale, c.req.url), 400)
-  const selected = body.getAll('scope').filter((scope) =>
-    (MCP_SUPPORTED_SCOPES as readonly string[]).includes(scope),
-  )
+  const selected = body.getAll('scope').filter((scope) => parsed.scope.includes(scope))
   const preferences = await getMcpPreferences(c.env.DB, user.id)
-  const scopes = grantedMcpScopes(selected.length ? selected : parsed.scope, preferences)
+  const scopes = grantedMcpScopes(selected, preferences)
   const identity = await getMcpCredentialIdentity(c.env.DB, user.id, c.get('sessionId'))
   if (!identity) return html(c, errorPage(copy.sessionExpired, locale, c.req.url), 401)
   const credentialVersion = identity.credential_version
@@ -133,7 +131,7 @@ async function parseAuthorization(
   try {
     const parsed = await oauth.parseAuthRequest(request)
     const unsupported = parsed.scope.filter(
-      (scope) => scope !== 'offline_access' && !(MCP_SUPPORTED_SCOPES as readonly string[]).includes(scope),
+      (scope) => scope !== 'offline_access' && !isMcpScope(scope),
     )
     if (unsupported.length) {
       return Response.redirect(
@@ -195,10 +193,9 @@ function consentPage(input: {
   action: string
   locale: AppLocale
   currentUrl: string
+  preferences: McpPreferences
 }): string {
-  const requested = new Set(input.request.scope.length ? input.request.scope : [MCP_SCOPES.read])
-  const wantsWrite = requested.has(MCP_SCOPES.write)
-  const wantsTrash = requested.has(MCP_SCOPES.trash)
+  const scopes = grantedMcpScopes(input.request.scope, input.preferences)
   const copy = authorizationCopy(input.locale)
   const clientName = escapeHtml(input.client.clientName || copy.mcpClient)
   return page(`
@@ -223,8 +220,10 @@ function consentPage(input: {
               <input class="switch" type="checkbox" checked disabled aria-label="${copy.readRequiredAria}">
             </label>
             <input type="hidden" name="scope" value="${MCP_SCOPES.read}">
-            ${wantsWrite ? permission(MCP_SCOPES.write, copy.writeTitle, copy.writeDetail, true) : ''}
-            ${wantsTrash ? permission(MCP_SCOPES.trash, copy.trashTitle, copy.trashDetail, false) : ''}
+            ${scopes.includes(MCP_SCOPES.write) ? permission(MCP_SCOPES.write, copy.writeTitle, copy.writeDetail, true) : ''}
+            ${scopes.includes(MCP_SCOPES.trash) ? permission(MCP_SCOPES.trash, copy.trashTitle, copy.trashDetail, false) : ''}
+            ${scopes.includes(MCP_SCOPES.share) ? permission(MCP_SCOPES.share, copy.shareTitle, copy.shareDetail, false) : ''}
+            ${scopes.includes(MCP_SCOPES.deleteAttachment) ? permission(MCP_SCOPES.deleteAttachment, copy.deleteAttachmentTitle, copy.deleteAttachmentDetail, false) : ''}
           </div>
         </section>
         <section class="form-section" aria-labelledby="privacy-title">
@@ -318,9 +317,13 @@ function authorizationCopy(locale: AppLocale) {
       readDetail: '必需。连接的 AI 客户端只会收到工具选中的笔记内容。',
       readRequiredAria: '读取与搜索笔记为必需权限',
       writeTitle: '\u4fee\u6539\u7b14\u8bb0\u5e93',
-      writeDetail: '\u53ef\u4fee\u6539\u7b14\u8bb0\u3001\u76ee\u5f55\u3001\u6807\u7b7e\u3001\u5c5e\u6027\u548c\u9644\u4ef6\uff0c\u4e5f\u53ef\u6309\u660e\u786e\u8bf7\u6c42\u521b\u5efa\u5171\u4eab\u94fe\u63a5\u6216\u8fd0\u884c\u5df2\u914d\u7f6e\u7684\u5907\u4efd\uff1b\u5199\u5165\u5305\u542b\u51b2\u7a81\u4fdd\u62a4\u548c\u5e42\u7b49\u952e\u3002',
+      writeDetail: '可修改笔记、目录、标签和属性，上传附件并运行已配置的备份。',
       trashTitle: '移入回收站',
-      trashDetail: '仅软删除；MCP 不提供永久清除功能。',
+      trashDetail: '可将笔记移入回收站。',
+      shareTitle: '管理公开分享',
+      shareDetail: '可创建、修改或撤销任何笔记的公开链接。',
+      deleteAttachmentTitle: '永久删除附件',
+      deleteAttachmentDetail: '可删除笔记中仍在使用的附件。',
       privacy: '隐私',
       privacyDetail: (clientName: string) =>
         `Cloudflare 托管静态加密的服务数据。只有工具读取笔记时，内容才会发送给 ${clientName}，之后由该客户端的隐私政策约束。`,
@@ -355,9 +358,13 @@ function authorizationCopy(locale: AppLocale) {
       readDetail: 'Bắt buộc. Ứng dụng AI đã kết nối chỉ nhận nội dung ghi chú mà công cụ chọn đọc.',
       readRequiredAria: 'Quyền đọc và tìm kiếm ghi chú là bắt buộc',
       writeTitle: 'Chỉnh sửa thư viện ghi chú',
-      writeDetail: 'Cho phép sửa ghi chú, thư mục, thẻ, thuộc tính và tệp đính kèm. Khi có yêu cầu rõ ràng, ứng dụng cũng có thể tạo liên kết chia sẻ hoặc chạy bản sao lưu đã cấu hình. Thao tác ghi có cơ chế chống xung đột và dùng khóa chống thực thi lặp.',
+      writeDetail: 'Cho phép sửa ghi chú, thư mục, thẻ và thuộc tính, tải tệp đính kèm lên và chạy các bản sao lưu đã cấu hình.',
       trashTitle: 'Chuyển ghi chú vào thùng rác',
-      trashDetail: 'Chỉ chuyển vào thùng rác. Không thể xóa vĩnh viễn qua MCP.',
+      trashDetail: 'Cho phép chuyển ghi chú vào thùng rác.',
+      shareTitle: 'Quản lý chia sẻ công khai',
+      shareDetail: 'Cho phép tạo, thay đổi hoặc thu hồi liên kết công khai của ghi chú.',
+      deleteAttachmentTitle: 'Xóa vĩnh viễn tệp đính kèm',
+      deleteAttachmentDetail: 'Cho phép xóa cả tệp đính kèm đang được ghi chú sử dụng.',
       privacy: 'Quyền riêng tư',
       privacyDetail: (clientName: string) =>
         `Dữ liệu dịch vụ được mã hóa khi lưu trữ trên Cloudflare. Nội dung ghi chú chỉ được gửi tới ${clientName} khi công cụ đọc nội dung đó. Sau khi gửi, dữ liệu tuân theo chính sách quyền riêng tư của ứng dụng nhận.`,
@@ -391,9 +398,13 @@ function authorizationCopy(locale: AppLocale) {
     readDetail: 'Required. Selected note text is returned to the connected AI client.',
     readRequiredAria: 'Read and search notes is required',
     writeTitle: 'Modify the note library',
-    writeDetail: 'May modify notes, folders, tags, properties, and attachments, and may create shares or run configured backups when explicitly requested. Writes use conflict protection and idempotency keys.',
+    writeDetail: 'Allows editing notes, folders, tags, and properties, uploading attachments, and running configured backups.',
     trashTitle: 'Move notes to trash',
-    trashDetail: 'Soft-delete only. Permanent purge is not exposed through MCP.',
+    trashDetail: 'Allows moving notes to the trash.',
+    shareTitle: 'Manage public shares',
+    shareDetail: 'Allows creating, changing, or revoking public links to notes.',
+    deleteAttachmentTitle: 'Permanently delete attachments',
+    deleteAttachmentDetail: 'Allows deleting attachments that notes still use.',
     privacy: 'Privacy',
     privacyDetail: (clientName: string) =>
       `Cloudflare hosts the encrypted-at-rest service data. Note content is sent to ${clientName} only when a tool reads it, then follows that client’s privacy policy.`,

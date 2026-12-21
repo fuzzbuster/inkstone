@@ -15,6 +15,7 @@ import { LIMITS } from '@shared/constants'
 import { countText, deriveExcerpt, deriveTitle, splitFrontMatter } from '@shared/markdown-utils'
 import { truncateText, utf8ByteLength } from '@shared/text-utils'
 import { organizerColorOrNull } from '@shared/organizer-colors'
+import { parseImportJson } from '@shared/import-json'
 import type { ExportBundle, ImportResult } from '@shared/types'
 import {
   persistAttachmentWithinQuota,
@@ -23,7 +24,7 @@ import {
 } from '../attachments/storage'
 import {
   hasAttachmentStorage,
-  readAttachmentObject,
+  readAttachmentObjectStream,
   selectAttachmentStorage,
 } from '../attachments/backend'
 import { attachmentObjectKey, type AttachmentObjectStorage } from '../attachments/keys'
@@ -35,20 +36,15 @@ import {
   runBatched,
 } from '../db/writes'
 import { enqueueNoteIndex } from '../mcp/ai-search'
-import {
-  assertBundleCanBeRestored,
-  buildJsonExport,
-  buildSnapshot,
-  formatStamp,
-} from '../backup/snapshot'
+import { buildJsonExport, buildSnapshot, formatStamp } from '../backup/snapshot'
 import { createBackupArchive } from '../backup/archive'
-import { sha256Hex } from '../lib/encoding'
+import { sha256Hex, toHex } from '../lib/encoding'
 import { ApiError } from '../lib/errors'
 import { isValidId, newId } from '../lib/id'
 import { acquireLease } from '../lib/lease'
 import { broadcastCursor, scheduleFtsDrain } from '../lib/notify'
-import { assertContentSize, FORM_BODY_LIMITS, readFormDataWithinLimit } from '../lib/request'
-import { readZip, type UnzippedEntry } from '@shared/zip'
+import { assertContentSize, assertDeclaredBodySize, FORM_BODY_LIMITS } from '../lib/request'
+import { assertZipExpandedSize, openZip, type ZipEntryReader } from '@shared/zip'
 import {
   buildObsidianAssetIndex,
   collectObsidianReferences,
@@ -66,6 +62,7 @@ const EXPORT_FORMAT = 'inkstone-export'
 type ImportConflict = 'skip' | 'newer' | 'duplicate'
 const IMPORT_CONFLICTS = new Set<ImportConflict>(['skip', 'newer', 'duplicate'])
 const MAX_IMPORT_WARNINGS = 100
+const MAX_IMPORT_PATH_CHARS = 2048
 const EXPORT_LEASE_TTL_MS = 15 * 60_000
 const EXPORT_LEASE_RENEW_MS = 5 * 60_000
 
@@ -114,7 +111,6 @@ transferRoutes.get('/export', async (c) => {
 
     if (format === 'json') {
       const bundle = await buildJsonExport(c.env, userId)
-      assertBundleCanBeRestored(bundle)
       return new Response(bundle as BodyInit, {
         headers: {
           'Content-Type': 'application/json; charset=utf-8',
@@ -149,7 +145,7 @@ transferRoutes.get('/export', async (c) => {
 transferRoutes.post('/import', async (c) => {
   const userId = c.get('userId')
   const { ftsEnabled } = c.get('database')
-  const form = await readFormDataWithinLimit(c.req, FORM_BODY_LIMITS.import)
+  const form = await readImportForm(c.req)
 
   const conflict = parseImportConflict(form.get('conflict'))
   const files = form.getAll('file').filter((f): f is File => f instanceof File)
@@ -158,19 +154,16 @@ transferRoutes.post('/import', async (c) => {
     throw ApiError.badRequest(`Import at most ${LIMITS.importFilesMax} files`)
   }
   const uploadBytes = files.reduce((sum, file) => sum + file.size, 0)
-  if (
-    !Number.isSafeInteger(uploadBytes) ||
-    uploadBytes > LIMITS.importUploadMaxBytes ||
-    files.some((file) => file.size > LIMITS.importUploadMaxBytes)
-  ) {
+  if (uploadBytes > LIMITS.importUploadMaxBytes) {
     throw ApiError.tooLarge(`A single import cannot exceed ${formatBytes(LIMITS.importUploadMaxBytes)}`)
   }
   const backupManifest = parsePostedBackupManifest(form.get('backupManifest'))
   const backupPaths = parsePostedBackupPaths(form.get('backupPaths'), files.length)
-  const selectedFiles = files.map((file, index) => ({
-    file,
-    path: backupPaths?.[index] ?? file.name,
-  }))
+  const selectedFiles = files.map((file, index) => {
+    const path = backupPaths?.[index] ?? file.name
+    if (path.length > MAX_IMPORT_PATH_CHARS) throw ApiError.badRequest('An import filename is too long')
+    return { file, path }
+  })
 
   const result: ImportResult = {
     createdNotes: 0,
@@ -191,7 +184,11 @@ transferRoutes.post('/import', async (c) => {
 
   if (backupManifest) {
     try {
-      await importBackupFileBatch(c, userId, selectedFiles, backupManifest, {
+      await importBackupFileBatch(c, userId, selectedFiles.map(({ file, path }) => ({
+        path,
+        byteLength: file.size,
+        read: async () => new Uint8Array(await file.arrayBuffer()),
+      })), backupManifest, {
         conflict,
         byId,
         folderCache,
@@ -216,98 +213,61 @@ transferRoutes.post('/import', async (c) => {
     let strictBackup = false
     try {
       if (name.endsWith('.zip')) {
-        const bytes = new Uint8Array(await file.arrayBuffer())
-        const zipOptions = {
+        const entries = await openZip(file, {
           maxEntries: LIMITS.importArchiveEntriesMax,
-          maxEntryBytes: LIMITS.importArchiveExpandedMaxBytes,
-          maxTotalBytes: LIMITS.importArchiveExpandedMaxBytes,
-        }
-        const controls = await readZip(bytes, {
-          ...zipOptions,
-          maxEntryBytes: LIMITS.importUploadMaxBytes,
-          maxTotalBytes: LIMITS.importUploadMaxBytes + 1024,
-          include: isBackupControlPath,
+          maxDirectoryBytes: LIMITS.importArchiveDirectoryMaxBytes,
         })
-        strictBackup = controls.some((entry) =>
-          isMarkdownBackupControlPath(entry.path) || isInkstoneBackupManifest(entry),
-        )
-        const backup = await selectCompleteZipBackup(controls)
+        const byPath = new Map(entries.map((entry) => [entry.path.toLowerCase(), entry]))
+        strictBackup = entries.some((entry) => isLegacyBackupPath(entry.path))
+        assertZipExpandedSize(entries, LIMITS.importArchiveExpandedMaxBytes)
+
+        const backup = await selectCompleteZipBackup(entries, byPath, () => { strictBackup = true })
         if (strictBackup && !backup) {
           throw new Error('The Inkstone backup ZIP is missing a valid manifest or COMPLETE marker')
         }
+        const ctx = { conflict, byId, folderCache, result, ftsEnabled }
         if (backup) {
           if (backup.warning) addWarning(result, backup.warning)
-          const expected = new Set(
-            [...backup.manifest.notes, ...backup.manifest.attachments]
-              .map((entry) => `${backup.rootPrefix}${entry.path}`.toLowerCase()),
-          )
-          const entries = await readZip(bytes, {
-            ...zipOptions,
-            maxEntryBytes: LIMITS.importUploadMaxBytes,
-            include: (path) => expected.has(path.toLowerCase()),
+          const selectedEntries = [...backup.manifest.notes, ...backup.manifest.attachments].map(({ path }) => {
+            const entry = byPath.get(`${backup.rootPrefix}${path}`.toLowerCase())
+            if (!entry) throw new Error(`The backup ZIP is missing a file: ${path}`)
+            return { ...entry, path }
           })
-          if (entries.length !== expected.size) throw new Error('The backup ZIP is missing one or more files')
-          await importBackupFileBatch(
-            c,
-            userId,
-            entries.map((entry) => ({
-              file: new File([entry.data], entry.path.split('/').at(-1) ?? 'file'),
-              path: entry.path.slice(backup.rootPrefix.length),
-            })),
-            backup.manifest,
-            { conflict, byId, folderCache, result, ftsEnabled },
-          )
+          await importBackupFileBatch(c, userId, selectedEntries, backup.manifest, ctx)
           continue
         }
 
-        const bundles = controls.filter((entry) => isExportBundlePath(entry.path))
-        const bundleEntry = bundles[0]
+        const bundles = entries.filter((entry) => isExportBundlePath(entry.path))
         if (bundles.length > 1) {
           throw new Error('The ZIP contains multiple inkstone-export.json files and is ambiguous')
         }
+        const bundleEntry = bundles[0]
         if (bundleEntry) {
-          const rawBundle = JSON.parse(new TextDecoder().decode(bundleEntry.data)) as unknown
-          const expectedAttachmentPaths = collectAttachmentArchivePaths(rawBundle, bundleEntry.path)
-          const attachmentEntries = expectedAttachmentPaths.size
-            ? await readZip(bytes, {
-                ...zipOptions,
-                maxEntryBytes: LIMITS.attachmentMaxBytes,
-                include: (path) => expectedAttachmentPaths.has(path.toLowerCase()),
-              })
-            : []
+          const rawBundle = await readZipJson(bundleEntry)
+          const base = bundleDirectory(bundleEntry.path)
           await importBundle(c, userId, rawBundle, {
-            conflict,
-            byId,
-            folderCache,
-            result,
-            ftsEnabled,
-            attachmentEntries: mapBundleAttachmentEntries(
-              attachmentEntries,
-              bundleEntry.path,
-            ),
+            ...ctx,
+            attachmentEntry: (path) => byPath.get(`${base}${path}`.toLowerCase()),
           })
         } else {
-          const entries = await readZip(bytes, {
-            ...zipOptions,
-            maxEntryBytes: LIMITS.attachmentMaxBytes,
-            include: isImportableEntryPath,
-          })
-          const assets = buildObsidianAssetIndex(entries.filter((entry) => !isMarkdownPath(entry.path)))
-          for (const entry of entries) {
-            if (!isMarkdownPath(entry.path)) continue
-            await importMarkdown(c, userId, entry.path, new TextDecoder().decode(entry.data), {
-              folderCache,
-              result,
-              ftsEnabled,
-              assets,
-            })
+          const importable = entries.filter((entry) => isImportableEntryPath(entry.path))
+          const notes = importable.filter((entry) => isMarkdownPath(entry.path))
+          const index = buildObsidianAssetIndex(importable.filter((entry) => !isMarkdownPath(entry.path)))
+          const decoder = new TextDecoder()
+          const archiveCtx = { ...ctx, assets: { index, restored: new Map<string, string | null>() } }
+          for (const entry of importable) {
+            await entry.read(isMarkdownPath(entry.path) ? LIMITS.contentMaxBytes : LIMITS.attachmentMaxBytes)
+          }
+          for (const entry of notes) {
+            const text = decoder.decode(await entry.read(LIMITS.contentMaxBytes))
+            await importMarkdown(c, userId, entry.path, text, archiveCtx)
           }
         }
       } else if (name.endsWith('.json')) {
         if (file.size > LIMITS.importBundleMaxBytes) {
           throw new Error(`The export file cannot exceed ${formatBytes(LIMITS.importBundleMaxBytes)}`)
         }
-        await importBundle(c, userId, JSON.parse(await file.text()), {
+        await importBundle(c, userId, parseImportJson(await file.text()), {
           conflict,
           byId,
           folderCache,
@@ -350,25 +310,77 @@ interface ImportContext {
   folderCache: Map<string, string>
   result: ImportResult
   ftsEnabled: boolean
-  attachmentEntries?: Map<string, Uint8Array>
-  assets?: ObsidianAssetIndex
+  attachmentEntry?: (path: string) => ZipEntryReader | undefined
+  assets?: { index: ObsidianAssetIndex; restored: Map<string, string | null> }
 }
 
-interface SelectedImportFile {
-  file: File
-  path: string
+async function readImportForm(req: { raw: Request; header(name: string): string | undefined }): Promise<FormData> {
+  const maxBytes = FORM_BODY_LIMITS.import
+  assertDeclaredBodySize(req, maxBytes)
+  const contentType = req.header('Content-Type') ?? ''
+  const boundaryMatch = /;\s*boundary\s*=\s*(?:"([^"]+)"|([^;\s]+))/i.exec(contentType)
+  const boundary = boundaryMatch?.[1] ?? boundaryMatch?.[2] ?? ''
+  if (
+    !/^multipart\/form-data(?:\s*;|$)/i.test(contentType) ||
+    !/^[0-9a-z'()+_,.\/:=? -]{1,70}$/i.test(boundary) ||
+    !req.raw.body
+  ) {
+    throw ApiError.badRequest('The request body must use multipart/form-data')
+  }
+
+  const delimiter = new TextEncoder().encode(`\n--${boundary}`)
+  const lineFeed = delimiter[0]!
+  const maxDelimiters = LIMITS.importFilesMax + 4
+  let matched = 0
+  let delimiters = 0
+  let bytes = 0
+  let exceeded = false
+  const body = req.raw.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      bytes += chunk.byteLength
+      if (bytes > maxBytes) {
+        exceeded = true
+        throw ApiError.tooLarge('The request body is too large')
+      }
+      for (let i = 0; i < chunk.length; i++) {
+        if (!matched) {
+          i = chunk.indexOf(lineFeed, i)
+          if (i < 0) break
+        }
+        const byte = chunk[i]
+        matched = byte === delimiter[matched] ? matched + 1 : Number(byte === lineFeed)
+        if (matched !== delimiter.length) continue
+        matched = 0
+        if (++delimiters > maxDelimiters) {
+          exceeded = true
+          throw ApiError.tooLarge('The import contains too many form fields')
+        }
+      }
+      controller.enqueue(chunk)
+    },
+  }))
+  try {
+    return await new Response(body, {
+      headers: { 'Content-Type': `multipart/form-data; boundary="${boundary}"` },
+    }).formData()
+  } catch (error) {
+    if (error instanceof ApiError) throw error
+    if (exceeded) throw ApiError.tooLarge('The import form exceeds its limits')
+    throw ApiError.badRequest('The upload form is invalid')
+  }
 }
 
 function parsePostedBackupManifest(value: string | File | null): MarkdownBackupManifest | null {
   if (value === null) return null
-  if (typeof value !== 'string' || value.length > LIMITS.importBundleMaxBytes) {
+  if (typeof value !== 'string' || value.length > LIMITS.importBundleMaxBytes ||
+      utf8ByteLength(value) > LIMITS.importBundleMaxBytes) {
     throw ApiError.badRequest('The backup manifest is too large')
   }
   let parsed: unknown
   try {
-    parsed = JSON.parse(value)
-  } catch {
-    throw ApiError.badRequest('The backup manifest is not valid JSON')
+    parsed = parseImportJson(value)
+  } catch (error) {
+    throw ApiError.badRequest(error instanceof RangeError ? error.message : 'The backup manifest is not valid JSON')
   }
   const manifest = parseMarkdownBackupManifest(parsed)
   if (!manifest) throw ApiError.badRequest('This is not a valid Inkstone Markdown backup manifest')
@@ -380,7 +392,7 @@ function parsePostedBackupPaths(value: string | File | null, count: number): str
   if (typeof value !== 'string' || value.length > 1024 * 1024) throw ApiError.badRequest('The backup file list is too large')
   let parsed: unknown
   try {
-    parsed = JSON.parse(value)
+    parsed = parseImportJson(value)
   } catch {
     throw ApiError.badRequest('The backup file list is not valid JSON')
   }
@@ -397,7 +409,7 @@ function parsePostedBackupPaths(value: string | File | null, count: number): str
 async function importBackupFileBatch(
   c: { env: AppBindings['Bindings'] },
   userId: string,
-  selected: readonly SelectedImportFile[],
+  selected: readonly ZipEntryReader[],
   manifest: MarkdownBackupManifest,
   ctx: ImportContext,
 ): Promise<void> {
@@ -406,7 +418,8 @@ async function importBackupFileBatch(
     manifest.attachments.map((entry) => [entry.path.toLowerCase(), entry]),
   )
   const seen = new Set<string>()
-  const planned = selected.map(({ file, path }) => {
+  const planned = selected.map((file) => {
+    const { path } = file
     if (!isSafeBackupPath(path)) throw new Error(`Invalid backup path: ${path}`)
     const key = path.toLowerCase()
     if (seen.has(key)) throw new Error(`The selected backup contains a duplicate path: ${path}`)
@@ -414,13 +427,16 @@ async function importBackupFileBatch(
     const note = noteByPath.get(key)
     const attachment = attachmentByPath.get(key)
     if (!note && !attachment) throw new Error(`The file is not listed in the backup manifest: ${path}`)
-    return { file, path, note, attachment }
+    if (file.byteLength !== (note ? note.bytes : attachment!.size)) {
+      throw new Error(`Backup file length verification failed: ${path}`)
+    }
+    return { file, note, attachment }
   })
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
   for (const item of planned) {
     const entry = item.note ?? item.attachment!
-    const bytes = new Uint8Array(await item.file.arrayBuffer())
+    const bytes = await item.file.read(item.file.byteLength)
     await verifyBackupEntry(
       bytes,
       item.note ? item.note.bytes : item.attachment!.size,
@@ -438,12 +454,11 @@ async function importBackupFileBatch(
 
   for (const item of planned.filter((entry) => entry.attachment)) {
     const entry = item.attachment!
-    const bytes = new Uint8Array(await item.file.arrayBuffer())
-    await importBackupAttachment(c.env, userId, entry, bytes, ctx)
+    await importBackupAttachment(c.env, userId, entry, item.file, ctx)
   }
   for (const item of planned.filter((entry) => entry.note)) {
     const entry = item.note!
-    const bytes = new Uint8Array(await item.file.arrayBuffer())
+    const bytes = await item.file.read(item.file.byteLength)
     let text: string
     try {
       text = decoder.decode(bytes)
@@ -468,7 +483,7 @@ async function importBackupAttachment(
   env: AppBindings['Bindings'],
   userId: string,
   entry: MarkdownBackupAttachmentEntry,
-  bytes: Uint8Array,
+  file: ZipEntryReader,
   ctx: ImportContext,
 ): Promise<void> {
   if (entry.size > LIMITS.attachmentMaxBytes) {
@@ -478,17 +493,8 @@ async function importBackupAttachment(
     throw new Error('This instance has no R2 or Workers KV attachment binding and cannot restore attachments')
   }
 
-  const candidate: PreparedAttachmentCandidate = {
-    sourceId: entry.sha256,
-    sourceNoteId: null,
-    filename: entry.filename,
-    reportedMime: entry.mime,
-    bytes,
-    sha256: entry.sha256,
-    createdAt: validTimestamp(entry.createdAt) || Date.now(),
-  }
   const existing = (await loadExistingAttachments(env.DB, userId, [entry.sha256])).get(entry.sha256)
-  if (existing?.user_id === userId && await existingAttachmentMatches(env, existing, candidate)) {
+  if (existing?.user_id === userId && await existingAttachmentMatches(env, existing, entry)) {
     ctx.result.skippedAttachments++
     return
   }
@@ -499,7 +505,7 @@ async function importBackupAttachment(
       WHERE user_id = ?1 AND sha256 = ?2
       ORDER BY created_at ASC, id ASC LIMIT 1`,
   ).bind(userId, entry.sha256).first<ExistingAttachmentRow>()
-  if (sameContent && await existingAttachmentMatches(env, sameContent, candidate)) {
+  if (sameContent && await existingAttachmentMatches(env, sameContent, entry)) {
     await upsertImportMappings(env.DB, userId, 'attachment', [
       { sourceId: entry.sha256, targetId: sameContent.id },
     ])
@@ -513,8 +519,8 @@ async function importBackupAttachment(
     noteId: null,
     filename: entry.filename,
     reportedMime: entry.mime,
-    bytes,
-    createdAt: candidate.createdAt,
+    bytes: await file.read(LIMITS.attachmentMaxBytes),
+    createdAt: validTimestamp(entry.createdAt) || Date.now(),
   })
   try {
     await upsertImportMappings(env.DB, userId, 'attachment', [
@@ -885,7 +891,8 @@ interface PreparedAttachmentCandidate {
   sourceNoteId: string | null
   filename: string
   reportedMime: string
-  bytes: Uint8Array
+  entry: ZipEntryReader
+  size: number
   sha256: string
   createdAt: number
 }
@@ -929,19 +936,19 @@ async function prepareBundleAttachments(
     const expectedHash = typeof raw.sha256 === 'string' ? raw.sha256.toLowerCase() : ''
     if (!filename || filename.length > 180) throw new Error(`Invalid attachment filename: ${sourceId}`)
     if (!reportedMime || reportedMime.length > 255) throw new Error(`Invalid attachment type: ${filename}`)
-    if (!Number.isSafeInteger(size) || (size as number) < 0 || (size as number) > LIMITS.attachmentMaxBytes) {
+    if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0 || size > LIMITS.attachmentMaxBytes) {
       throw new Error(`Invalid attachment size: ${filename}`)
     }
     if (!/^[0-9a-f]{64}$/.test(expectedHash)) throw new Error(`Invalid attachment checksum: ${filename}`)
 
-    const bytes = ctx.attachmentEntries?.get(pathKey)
-    if (!bytes) {
+    const entry = ctx.attachmentEntry?.(pathKey)
+    if (!entry) {
       ctx.result.skippedAttachments++
       addWarning(ctx.result, `${filename}: attachment bytes are missing from the backup and were not restored`)
       continue
     }
-    if (bytes.byteLength !== size) throw new Error(`Attachment length verification failed: ${filename}`)
-    if ((await sha256Hex(bytes)) !== expectedHash) throw new Error(`Attachment SHA-256 verification failed: ${filename}`)
+    if (entry.byteLength !== size) throw new Error(`Attachment length verification failed: ${filename}`)
+    await verifyBackupEntry(await entry.read(LIMITS.attachmentMaxBytes), size, expectedHash, filename)
 
     candidates.push({
       sourceId,
@@ -949,7 +956,8 @@ async function prepareBundleAttachments(
         typeof raw.noteId === 'string' && isValidId(raw.noteId) ? raw.noteId : null,
       filename,
       reportedMime,
-      bytes,
+      entry,
+      size,
       sha256: expectedHash,
       createdAt: validTimestamp(raw.createdAt) || Date.now(),
     })
@@ -1007,7 +1015,7 @@ async function prepareBundleAttachments(
         noteId: null,
         filename: candidate.filename,
         reportedMime: candidate.reportedMime,
-        bytes: candidate.bytes,
+        bytes: await candidate.entry.read(LIMITS.attachmentMaxBytes),
         createdAt: candidate.createdAt,
       })
       created.push({
@@ -1114,14 +1122,33 @@ async function loadPendingAttachmentCleanupIds(
 async function existingAttachmentMatches(
   env: AppBindings['Bindings'],
   row: ExistingAttachmentRow,
-  candidate: PreparedAttachmentCandidate,
+  candidate: { size: number; sha256: string },
 ): Promise<boolean> {
-  if (row.size !== candidate.bytes.byteLength || row.sha256 !== candidate.sha256) return false
+  if (row.size !== candidate.size || row.sha256 !== candidate.sha256) return false
   if (!hasAttachmentStorage(env, row.storage)) return false
-  const bytes = await readAttachmentObject(env, row.storage, attachmentObjectKey(row))
-  if (!bytes) return false
-  return bytes.byteLength === candidate.bytes.byteLength &&
-    (await sha256Hex(bytes)) === candidate.sha256
+  const object = await readAttachmentObjectStream(env, row.storage, attachmentObjectKey(row))
+  if (!object) return false
+  if (object.size !== null && object.size !== row.size) {
+    await object.body.cancel().catch(() => {})
+    return false
+  }
+  const digest = new crypto.DigestStream('SHA-256')
+  const checksum = digest.digest
+  void checksum.catch(() => {})
+  let size = 0
+  try {
+    await object.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        size += chunk.byteLength
+        if (size > row.size) throw new Error('Attachment size does not match')
+        controller.enqueue(chunk)
+      },
+    })).pipeTo(digest)
+  } catch (error) {
+    if (size > row.size) return false
+    throw error
+  }
+  return size === row.size && toHex(await checksum) === row.sha256
 }
 
 async function linkImportedAttachments(
@@ -1283,8 +1310,13 @@ async function importMarkdown(
     const replacements = new Map<string, string>()
     for (const reference of references) {
       if (replacements.has(reference)) continue
-      const asset = findObsidianAsset(ctx.assets, reference, assetDir)
+      const asset = findObsidianAsset(ctx.assets.index, reference, assetDir)
       if (!asset) continue
+      const imported = ctx.assets.restored.get(asset.path)
+      if (imported !== undefined) {
+        if (imported) replacements.set(reference, imported)
+        continue
+      }
       try {
         const persisted = await persistAttachmentWithinQuota(c.env, {
           id: newId(),
@@ -1292,12 +1324,15 @@ async function importMarkdown(
           noteId: null,
           filename: asset.name,
           reportedMime: mimeForAttachmentName(asset.name),
-          bytes: asset.bytes,
+          bytes: await asset.read(LIMITS.attachmentMaxBytes),
           createdAt: Date.now(),
         })
-        replacements.set(reference, `/api/files/${persisted.id}`)
+        const url = `/api/files/${persisted.id}`
+        ctx.assets.restored.set(asset.path, url)
+        replacements.set(reference, url)
         ctx.result.createdAttachments++
-      } catch (error) {
+      } catch {
+        ctx.assets.restored.set(asset.path, null)
         addWarning(ctx.result, `${asset.name}: a referenced file could not be imported`)
       }
     }
@@ -1689,58 +1724,50 @@ function isExportBundlePath(path: string): boolean {
   return lower === EXPORT_FILE || lower.endsWith(`/${EXPORT_FILE}`)
 }
 
-function isBackupControlPath(path: string): boolean {
-  const lower = path.toLowerCase()
-  return isExportBundlePath(path) ||
-    lower === 'manifest.json' || lower.endsWith('/manifest.json') ||
-    lower === 'complete' || lower.endsWith('/complete') ||
-    isMarkdownBackupControlPath(path)
+function isManifestPath(path: string): boolean {
+  return /(?:^|\/)manifest\.json$/i.test(path)
 }
 
-function isMarkdownBackupControlPath(path: string): boolean {
+function isLegacyBackupPath(path: string): boolean {
   return /(?:^|\/)snapshots\/\d{8}-\d{6}-\d{3}\/(?:manifest\.json|complete|readme\.txt)$/i.test(path)
 }
 
-function isInkstoneBackupManifest(entry: UnzippedEntry): boolean {
-  if (!/(?:^|\/)manifest\.json$/i.test(entry.path)) return false
-  try {
-    const raw = JSON.parse(new TextDecoder().decode(entry.data)) as unknown
-    return isRecord(raw) && raw.format === MARKDOWN_BACKUP_FORMAT
-  } catch {
-    return false
-  }
+async function readZipJson(entry: ZipEntryReader): Promise<unknown> {
+  const data = await entry.read(LIMITS.importBundleMaxBytes)
+  return parseImportJson(new TextDecoder().decode(data))
 }
 
-async function selectCompleteZipBackup(entries: readonly UnzippedEntry[]): Promise<{
+async function selectCompleteZipBackup(
+  entries: readonly ZipEntryReader[],
+  byPath: ReadonlyMap<string, ZipEntryReader>,
+  markBackupSeen: () => void,
+): Promise<{
   manifest: MarkdownBackupManifest
   rootPrefix: string
   warning: string | null
 } | null> {
-  const byPath = new Map(entries.map((entry) => [entry.path.toLowerCase(), entry]))
-  const candidates: Array<{
-    entry: UnzippedEntry
-    manifest: MarkdownBackupManifest
+  let candidate: {
+    entry: ZipEntryReader
+    complete: ZipEntryReader
+    snapshot: string
     rootPrefix: string
-    complete: UnzippedEntry | undefined
-  }> = []
-  let manifestSeen = false
-  const skipped: string[] = []
+  } | undefined
+  let newestIncomplete = ''
 
   for (const entry of entries) {
-    if (!/(?:^|\/)manifest\.json$/i.test(entry.path)) continue
-    const legacyPath = /(?:^|\/)snapshots\/\d{8}-\d{6}-\d{3}\/manifest\.json$/i.test(entry.path)
-    const directory = entry.path.slice(0, entry.path.lastIndexOf('/') + 1)
-    const siblingComplete = byPath.get(`${directory}complete`.toLowerCase())
+    if (!isManifestPath(entry.path)) continue
+    const lower = entry.path.toLowerCase()
+    const siblingComplete = byPath.get(`${bundleDirectory(lower)}complete`)
     let raw: unknown
     try {
-      raw = JSON.parse(new TextDecoder().decode(entry.data))
-    } catch {
-      if (legacyPath || siblingComplete) manifestSeen = true
+      raw = await readZipJson(entry)
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error
       if (siblingComplete) throw new Error(`The completed backup has an invalid manifest: ${entry.path}`)
       continue
     }
     const declaresInkstone = isRecord(raw) && raw.format === MARKDOWN_BACKUP_FORMAT
-    if (legacyPath || declaresInkstone) manifestSeen = true
+    if (declaresInkstone) markBackupSeen()
     const manifest = parseMarkdownBackupManifest(raw)
     if (!manifest) {
       if (siblingComplete && declaresInkstone) {
@@ -1749,71 +1776,37 @@ async function selectCompleteZipBackup(entries: readonly UnzippedEntry[]): Promi
       continue
     }
     const suffix = backupManifestPath(manifest.snapshot, manifest.version)
-    if (!entry.path.toLowerCase().endsWith(suffix.toLowerCase())) {
+    if (!lower.endsWith(suffix.toLowerCase())) {
       if (siblingComplete) throw new Error(`The backup manifest is in an invalid path: ${entry.path}`)
       continue
     }
     const rootPrefix = entry.path.slice(0, entry.path.length - suffix.length)
-    candidates.push({
-      entry,
-      manifest,
-      rootPrefix,
-      complete: byPath.get(
-        `${rootPrefix}${backupCompletePath(manifest.snapshot, manifest.version)}`.toLowerCase(),
-      ),
-    })
-  }
-
-  candidates.sort((a, b) => b.manifest.snapshot.localeCompare(a.manifest.snapshot))
-  for (const { entry, manifest, rootPrefix, complete } of candidates) {
+    const complete = byPath.get(
+      `${rootPrefix}${backupCompletePath(manifest.snapshot, manifest.version)}`.toLowerCase(),
+    )
     if (!complete) {
-      skipped.push(manifest.snapshot)
-      continue
-    }
-    const declaredHash = completeManifestHash(new TextDecoder().decode(complete.data))
-    const actualHash = await sha256Hex(entry.data)
-    if (!declaredHash || declaredHash !== actualHash) {
-      throw new Error(`The COMPLETE marker does not match ${entry.path}`)
-    }
-    return {
-      manifest,
-      rootPrefix,
-      warning: skipped.length
-        ? `A newer snapshot (${skipped[0]}) was incomplete, so the newest complete snapshot was restored instead`
-        : null,
+      if (manifest.snapshot > newestIncomplete) newestIncomplete = manifest.snapshot
+    } else if (!candidate || manifest.snapshot > candidate.snapshot) {
+      candidate = { entry, complete, snapshot: manifest.snapshot, rootPrefix }
     }
   }
 
-  if (manifestSeen) throw new Error('The ZIP contains an incomplete Inkstone backup without a valid COMPLETE marker')
-  return null
-}
-
-function collectAttachmentArchivePaths(raw: unknown, bundlePath: string): Set<string> {
-  const expected = new Set<string>()
-  if (!isRecord(raw) || !Array.isArray(raw.attachments)) return expected
-  const base = bundleDirectory(bundlePath)
-  for (const attachment of raw.attachments) {
-    if (!isRecord(attachment) || typeof attachment.id !== 'string') {
-      throw new Error('The attachment manifest contains an invalid entry')
-    }
-    const path = validateAttachmentArchivePath(attachment.path, attachment.id)
-    expected.add(`${base}${path}`.toLowerCase())
+  if (!candidate) return null
+  const decoder = new TextDecoder()
+  const declaredHash = completeManifestHash(decoder.decode(await candidate.complete.read(1024)))
+  const manifestData = await candidate.entry.read(LIMITS.importBundleMaxBytes)
+  const actualHash = await sha256Hex(manifestData)
+  if (!declaredHash || declaredHash !== actualHash) {
+    throw new Error(`The COMPLETE marker does not match ${candidate.entry.path}`)
   }
-  return expected
-}
-
-function mapBundleAttachmentEntries(
-  entries: readonly UnzippedEntry[],
-  bundlePath: string,
-): Map<string, Uint8Array> {
-  const base = bundleDirectory(bundlePath)
-  const baseLower = base.toLowerCase()
-  const mapped = new Map<string, Uint8Array>()
-  for (const entry of entries) {
-    if (!entry.path.toLowerCase().startsWith(baseLower)) continue
-    mapped.set(entry.path.slice(base.length).toLowerCase(), entry.data)
+  const manifest = parseMarkdownBackupManifest(parseImportJson(decoder.decode(manifestData)))!
+  return {
+    manifest,
+    rootPrefix: candidate.rootPrefix,
+    warning: newestIncomplete > candidate.snapshot
+      ? `A newer snapshot (${newestIncomplete}) was incomplete, so the newest complete snapshot was restored instead`
+      : null,
   }
-  return mapped
 }
 
 function bundleDirectory(bundlePath: string): string {

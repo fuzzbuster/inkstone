@@ -1,4 +1,5 @@
 import { Hono } from 'hono'
+import { backupHistoryLimit } from '@shared/backup-schedule'
 import { APP_VERSION, LIMITS, mergeSettingsPatch } from '@shared/constants'
 import { duplicateNoteTitle, utf8ByteLength } from '@shared/text-utils'
 import { organizerColorOrNull } from '@shared/organizer-colors'
@@ -983,7 +984,10 @@ export function createDemoBackend(): DemoBackend {
     state.backupRuns.splice(Math.max(LIMITS.backupRunsKept, state.settings.backup.retentionCount))
     return c.json(run)
   })
-  app.get('/api/backup/runs', (c) => c.json({ runs: state.backupRuns }))
+  app.get('/api/backup/runs', (c) => {
+    const limit = backupHistoryLimit(state.settings.backup.retentionCount, c.req.query('limit'))
+    return c.json({ runs: state.backupRuns.slice(0, limit) })
+  })
 
   app.get('/api/export', (c) => exportResponse(state, c.req.query('format') === 'json' ? 'json' : 'zip'))
   app.post('/api/import', async (c) => {

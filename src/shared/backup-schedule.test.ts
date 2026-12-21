@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { backupIntervalMs } from './backup-schedule'
+import { backupHistoryLimit, backupIntervalMs } from './backup-schedule'
 import { mergeSettings, mergeSettingsPatch } from './constants'
 
 describe('backup policies', () => {
@@ -22,6 +22,15 @@ describe('backup policies', () => {
     expect(mergeSettingsPatch(original, { backup: { retentionCount: 97 } }).backup)
       .toEqual({ schedule: 'sixHourly', retentionCount: 97, archivePeriods: ['weekly', 'yearly'] })
     expect(mergeSettingsPatch(original, { backup: { archivePeriods: [] } }).backup.archivePeriods).toEqual([])
+  })
+
+  it('uses the display policy by default and bounds an explicit history request', () => {
+    expect(backupHistoryLimit(0)).toBe(12)
+    expect(backupHistoryLimit(23)).toBe(23)
+    expect(backupHistoryLimit(23, '5')).toBe(5)
+    expect(backupHistoryLimit(23, '10000')).toBe(1000)
+    expect(backupHistoryLimit(23, '-2')).toBe(23)
+    expect(backupHistoryLimit(23, '3.5')).toBe(23)
   })
 
   it.each([

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, CloudUpload, ExternalLink, HardDrive, Loader2, MoreHorizontal, Plus, Server, Trash2, Zap, } from 'lucide-react';
+import { backupHistoryLimit } from '@shared/backup-schedule';
 import { BACKUP_ARCHIVE_PERIODS, LIMITS } from '@shared/constants';
 import type { BackupRun, BackupSchedule, BackupTarget, BackupTargetInput, BackupTargetType, TestConnectionResult, } from '@shared/types';
 import { cn } from '../../lib/cn';
@@ -24,7 +25,8 @@ export function BackupSettings() {
     const [targets, setTargets] = useSettingsResource(backupTargetsResource);
     const [cachedRuns] = useSettingsResource(backupRunsResource);
     const { retentionCount, archivePeriods } = settings.backup;
-    const runs = (cachedRuns ?? []).slice(0, retentionCount || LIMITS.backupRunsVisible);
+    const historyLimit = backupHistoryLimit(retentionCount);
+    const runs = (cachedRuns ?? []).slice(0, historyLimit);
     const [retentionInput, setRetentionInput] = useState<string | null>(null);
     const retentionValue = retentionInput ?? String(retentionCount);
     const [editing, setEditing] = useState<BackupTarget | 'new' | null>(null);
@@ -51,13 +53,13 @@ export function BackupSettings() {
     }, []);
     useEffect(() => {
         mountedRef.current = true;
-        void reload(false);
         return () => {
             mountedRef.current = false;
             runningRef.current = false;
             reloadEpoch.current++;
         };
-    }, [reload]);
+    }, []);
+    useEffect(() => { void reload(false); }, [historyLimit, reload]);
     const runBackup = async () => {
         if (runningRef.current)
             return;

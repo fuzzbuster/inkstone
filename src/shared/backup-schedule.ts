@@ -1,4 +1,4 @@
-import { BACKUP_INTERVALS } from './constants'
+import { BACKUP_INTERVALS, LIMITS } from './constants'
 import type { BackupArchivePeriod, BackupSchedule } from './types'
 
 export function backupIntervalMs(schedule: BackupSchedule, anchor: number): number {
@@ -19,4 +19,11 @@ export function backupArchivePeriodStart(period: BackupArchivePeriod, now: Date)
   else start.setUTCDate(1)
   if (period === 'yearly') start.setUTCMonth(0)
   return start.getTime()
+}
+
+export function backupHistoryLimit(retentionCount: number, requested?: string): number {
+  const limit = Number(requested)
+  return Number.isInteger(limit) && limit > 0
+    ? Math.min(limit, LIMITS.backupRetentionMax)
+    : retentionCount || LIMITS.backupRunsVisible
 }

@@ -1,5 +1,6 @@
 import { Hono, type Context } from 'hono'
-import { LIMITS } from '@shared/constants'
+import { backupHistoryLimit } from '@shared/backup-schedule'
+import { LIMITS, mergeSettings } from '@shared/constants'
 import { truncateText } from '@shared/text-utils'
 import type { BackupRun, BackupTargetInput, BackupTargetPatchInput, BackupTargetResult } from '@shared/types'
 import type { AppBindings } from '../env'
@@ -201,11 +202,17 @@ backupRoutes.post('/run', async (c) => {
 })
 
 backupRoutes.get('/runs', async (c) => {
+  let storedSettings: unknown
+  try {
+    storedSettings = JSON.parse(c.get('user').settingsRaw)
+  } catch {}
+  const { retentionCount } = mergeSettings(storedSettings).backup
+  const limit = backupHistoryLimit(retentionCount, c.req.query('limit'))
   const { results } = await c.env.DB.prepare(
     `SELECT id, trigger, status, started_at, finished_at, note_count, file_count, bytes, detail
        FROM backup_runs WHERE user_id = ?1 ORDER BY started_at DESC, id DESC LIMIT ?2`,
   )
-    .bind(c.get('userId'), LIMITS.backupRetentionMax)
+    .bind(c.get('userId'), limit)
     .all<{
       id: string
       trigger: string

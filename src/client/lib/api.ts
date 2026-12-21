@@ -432,7 +432,7 @@ export const api = {
     testDraft: (body: BackupTargetInput) =>
       request<TestConnectionResult>('/api/backup/test', { method: 'POST', body }),
     run: (targetIds?: string[]) => request<BackupRun>('/api/backup/run', { method: 'POST', body: { targetIds } }),
-    runs: () => request<{ runs: BackupRun[] }>('/api/backup/runs'),
+    runs: (limit: number) => request<{ runs: BackupRun[] }>(`/api/backup/runs?limit=${limit}`),
   },
 
   settings: {

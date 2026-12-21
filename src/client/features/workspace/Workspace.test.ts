@@ -158,3 +158,23 @@ describe('workspace drawing notes', () => {
     expect(useNotes.getState().contents[note.id]).toBe(remoteContent)
   })
 })
+
+describe('workspace attachment picker', () => {
+  it('offers an unrestricted attachment picker in mobile editing with formatting tools hidden', async () => {
+    mobile = true
+    useSession.setState({ settings: mergeSettings({ editor: { showToolbar: false } }) })
+    await act(() => root.render(createElement(Workspace)))
+    expect(container.querySelector(`button[aria-label="${t('workspace.add_attachment')}"]`)).not.toBeNull()
+    expect(container.querySelector('input[type="file"][multiple]:not([accept])')).not.toBeNull()
+
+    await act(() => useUi.setState({ mobilePane: 'preview' }))
+    expect(container.querySelector(`button[aria-label="${t('workspace.add_attachment')}"]`)).toBeNull()
+    expect(container.querySelector('input[type="file"]:not([accept])')).toBeNull()
+  })
+
+  it('keeps the desktop image picker restricted to images', async () => {
+    await act(() => root.render(createElement(Workspace)))
+    expect(container.querySelector('input[type="file"][accept="image/*"]')).not.toBeNull()
+    expect(container.querySelector('input[type="file"]:not([accept])')).toBeNull()
+  })
+})

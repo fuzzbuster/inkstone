@@ -1,5 +1,5 @@
 import { APP_SHORTCUTS } from '../../lib/shortcuts';
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import type { EditorView } from '@codemirror/view';
 import { ArrowLeft, Columns2, Download, Eye, FileCode, FileDown, FileText, FolderClosed, Hash, History, Link as LinkIcon, ListTree, MoreHorizontal, PanelRightClose, Pencil, Plus, Share2, Star, X, } from 'lucide-react';
 import { cn } from '../../lib/cn';
@@ -84,7 +84,8 @@ export function Workspace({ onMobileBack, pane = 'active', grouped = false, }: {
     const breakpoint = useBreakpoint();
     const containerRef = useRef<HTMLDivElement>(null);
     const previewScrollerRef = useRef<HTMLDivElement>(null);
-    const fileInputRef = useRef<HTMLInputElement>(null);
+    const imageInputRef = useRef<HTMLInputElement>(null);
+    const attachmentInputRef = useRef<HTMLInputElement>(null);
     const titleInputRef = useRef<HTMLInputElement>(null);
     const moreButtonRef = useRef<HTMLButtonElement>(null);
     const exportMenuRef = useRef<HTMLButtonElement>(null);
@@ -162,6 +163,7 @@ export function Workspace({ onMobileBack, pane = 'active', grouped = false, }: {
             ? workspacePaneLayouts[pane]
             : settings.preview.layout;
     const showEditor = layout !== 'preview';
+    const showMobileAttachmentPicker = isMobile && showEditor;
     const livePreviewEnabled = settings.editor.livePreview;
     const showPreview = layout !== 'live';
     const showSplit = layout === 'split';
@@ -251,6 +253,13 @@ export function Workspace({ onMobileBack, pane = 'active', grouped = false, }: {
             state.editContent(noteId, `${source.slice(0, at)}${replacement}${source.slice(at + placeholder.length)}`);
         },
     }), [note?.id, toast]);
+    const insertPickedFiles = (event: ChangeEvent<HTMLInputElement>) => {
+        const input = event.currentTarget;
+        const files = [...(input.files ?? [])];
+        input.value = '';
+        if (view && files.length)
+            void insertFiles(view, files, handlers);
+    };
     const onChange = useCallback((next: string) => {
         if (!note)
             return;
@@ -478,6 +487,9 @@ export function Workspace({ onMobileBack, pane = 'active', grouped = false, }: {
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5">
+          {showMobileAttachmentPicker && (<IconButton label={t('workspace.add_attachment')} disabled={!view} onClick={() => attachmentInputRef.current?.click()}>
+            <Plus size={18}/>
+          </IconButton>)}
           {layout === 'live' && (<button
             type="button"
             role="switch"
@@ -563,7 +575,7 @@ export function Workspace({ onMobileBack, pane = 'active', grouped = false, }: {
         </div>
       </header>
 
-      {settings.editor.showToolbar && showEditor && (<EditorToolbar runCommand={runEditorCommand} mobile={isMobile} onPickImage={() => fileInputRef.current?.click()} onInsertDrawing={canDraw ? requestDrawing : undefined}/>)}
+      {settings.editor.showToolbar && showEditor && (<EditorToolbar runCommand={runEditorCommand} mobile={isMobile} onPickImage={() => imageInputRef.current?.click()} onInsertDrawing={canDraw ? requestDrawing : undefined}/>)}
 
       <div ref={containerRef} className={cn("flex min-h-0 flex-1", isMobile && "flex-col")} data-editor-layout={layout}>
         {!standalone && <div hidden={!showEditor} inert={!showEditor} className="min-h-0 min-w-0" style={{ width: showSplit && !isMobile ? editorWidth : outlineVisible ? `calc(100% - ${OUTLINE_WIDTH}px)` : '100%', flex: isMobile ? 1 : undefined }}>
@@ -618,12 +630,8 @@ export function Workspace({ onMobileBack, pane = 'active', grouped = false, }: {
         <DrawingDialog key={note.id} source={drawing.block.source} name={note.title || t('drawing.title')} userId={userId} onSave={saveDrawing} onClose={closeDrawing}/>
       </Suspense>}
 
-      <input ref={fileInputRef} type="file" accept="image/*" multiple hidden onChange={async (event) => {
-            const files = [...(event.target.files ?? [])];
-            event.target.value = '';
-            if (view && files.length)
-                await insertFiles(view, files, handlers);
-        }}/>
+      <input ref={imageInputRef} type="file" accept="image/*" multiple hidden onChange={insertPickedFiles}/>
+      {showMobileAttachmentPicker && <input ref={attachmentInputRef} type="file" multiple hidden onChange={insertPickedFiles}/>}
     </div>);
 }
 function StandaloneDrawingEditor({ noteId, title, content, userId, onClose }: {

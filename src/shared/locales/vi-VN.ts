@@ -1119,6 +1119,7 @@ export const VI_VN_MESSAGES = {
     "workspace.editing_mode": "Chế độ chỉnh sửa",
     "workspace.live_preview_hint": "Bấm để sửa; đưa con trỏ ra khỏi phần đang sửa để xem kết quả. Giữ Ctrl hoặc ⌘ rồi bấm để mở liên kết",
     "workspace.a_snapshot_is_saved_every_few_minutes_or_after_larger_edits": "Inkstone lưu một phiên bản sau mỗi vài phút hoặc sau những thay đổi lớn",
+    "workspace.add_attachment": "Thêm tệp đính kèm",
     "workspace.autosave_for_value0": "Tự động lưu “{value0}”",
     "workspace.back_to_notes": "Quay lại ghi chú",
     "workspace.block_id": "Mã khối",

@@ -5,6 +5,7 @@ import { initializeDatabase } from '../src/worker/db/schema'
 import type { AppBindings, Env } from '../src/worker/env'
 import { errorResponse } from '../src/worker/lib/errors'
 import { filesRoutes } from '../src/worker/routes/files'
+import { attachmentObjectKey } from '../src/worker/attachments/keys'
 
 const image = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nngAAAAASUVORK5CYII=', 'base64'))
 const noteId = '00000000000000000000000001'
@@ -134,6 +135,89 @@ it('rejects redirect responses instead of forwarding the image host token', asyn
 })
 
 const png = () => new File([image], 'picture.png', { type: 'image/png' })
+
+async function pruneFixture(userId: string) {
+  const form = new FormData()
+  form.set('file', new File(['orphan'], 'orphan.txt', { type: 'text/plain' }))
+  const response = await app.request('/api/files', {
+    method: 'POST', headers: { 'test-user': userId }, body: form,
+  }, env)
+  expect(response.status).toBe(201)
+  return await response.json() as { id: string; url: string; size: number }
+}
+
+function concurrentNoteChange(userId: string, afterBatch = 1): Env {
+  let batches = 0
+  const db = new Proxy(env.DB, {
+    get(target, property) {
+      if (property === 'batch') return async (statements: D1PreparedStatement[]) => {
+        const result = await target.batch(statements)
+        if (++batches === afterBatch) {
+          await target.prepare(
+            `INSERT INTO changes (user_id, entity, entity_id, op, at) VALUES (?1, 'note', 'editing-note', 'upsert', 1)`,
+          ).bind(userId).run()
+        }
+        return result
+      }
+      const value = Reflect.get(target, property)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
+  return { ...env, DB: db }
+}
+
+it('reports an interrupted prune as a conflict and removes the orphan after a quiet retry', async () => {
+  const userId = 'prune-concurrent'
+  const file = await pruneFixture(userId)
+  const request = { method: 'POST', headers: { 'test-user': userId } }
+  const interrupted = await app.request('/api/files/prune', request, concurrentNoteChange(userId))
+  expect(interrupted.status).toBe(409)
+  expect(await interrupted.json()).toMatchObject({ error: { code: 'conflict' } })
+  expect((await app.request(file.url, { headers: request.headers }, env)).status).toBe(200)
+  expect(await env.DB.prepare('SELECT COUNT(*) AS count FROM attachment_cleanup WHERE user_id = ?1')
+    .bind(userId).first('count')).toBe(0)
+
+  const retry = await app.request('/api/files/prune', request, env)
+  expect(retry.status).toBe(200)
+  expect(await retry.json()).toMatchObject({ removed: 1, freedBytes: file.size })
+  expect((await app.request(file.url, { headers: request.headers }, env)).status).toBe(404)
+})
+
+it('still prunes the orphan when another user edits a note', async () => {
+  const userId = 'prune-other-user'
+  const file = await pruneFixture(userId)
+  const response = await app.request('/api/files/prune', {
+    method: 'POST', headers: { 'test-user': userId },
+  }, concurrentNoteChange('different-user'))
+  expect(response.status).toBe(200)
+  expect(await response.json()).toMatchObject({ removed: 1, freedBytes: file.size })
+  expect((await app.request(file.url, { headers: { 'test-user': userId } }, env)).status).toBe(404)
+})
+
+it('reports a conflict if note edits interrupt a later prune batch', async () => {
+  const userId = 'prune-later-batch'
+  const files = Array.from({ length: 34 }, (_, index) => ({
+    id: index.toString().padStart(26, '0'),
+    user_id: userId, mime: 'text/plain', filename: 'orphan.txt',
+  }))
+  await env.DB.batch(files.map((file) => env.DB.prepare(
+    `INSERT INTO attachments (id, user_id, filename, mime, size, sha256, storage, created_at)
+     VALUES (?1, ?2, 'orphan.txt', 'text/plain', 6, ?1, 'r2', 1)`,
+  ).bind(file.id, userId)))
+  await Promise.all(files.map(file => env.FILES!.put(attachmentObjectKey(file), 'orphan')))
+  const response = await app.request('/api/files/prune', {
+    method: 'POST', headers: { 'test-user': userId },
+  }, concurrentNoteChange(userId, 3))
+  expect(response.status).toBe(409)
+  expect(await response.json()).toMatchObject({ error: { code: 'conflict' } })
+  expect((await app.request('/api/files/' + files[0]!.id, { headers: { 'test-user': userId } }, env)).status).toBe(404)
+  expect((await app.request('/api/files/' + files[33]!.id, { headers: { 'test-user': userId } }, env)).status).toBe(200)
+  const retry = await app.request('/api/files/prune', {
+    method: 'POST', headers: { 'test-user': userId },
+  }, env)
+  expect(retry.status).toBe(200)
+  expect(await retry.json()).toMatchObject({ removed: 1, freedBytes: 6 })
+})
 
 it.each([
   {

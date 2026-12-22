@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, Download, FileJson, FileUp, FolderOpen, ImageIcon, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
-import { api } from '../../lib/api';
+import { api, ApiError } from '../../lib/api';
 import { formatBytes, formatNumber } from '../../lib/time';
 import { Button } from '../../components/primitives';
 import { SettingsLoading as LoadingBlock } from './SettingsLoading';
@@ -236,7 +236,13 @@ export function DataSettings() {
                 });
             }
             catch (err) {
-                toast({ title: t("settings.cleanup_failed"), description: err instanceof Error ? err.message : String(err), tone: 'danger' });
+                toast({
+                    title: t("settings.cleanup_failed"),
+                    description: err instanceof ApiError && err.isConflict
+                        ? t("settings.notes_changed_during_cleanup")
+                        : err instanceof Error ? err.message : String(err),
+                    tone: 'danger',
+                });
             }
         })}>{t("settings.clean_up")}</Button>
         </SettingRow>

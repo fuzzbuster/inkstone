@@ -628,6 +628,7 @@ export const VI_VN_MESSAGES = {
     "settings.clean_up": "Dọn dẹp",
     "settings.cleaned_value0_attachments": "Đã dọn {value0} tệp đính kèm",
     "settings.cleanup_failed": "Dọn dẹp thất bại",
+    "settings.notes_changed_during_cleanup": "Ghi chú đã thay đổi trong lúc dọn dẹp. Hãy tạm dừng chỉnh sửa rồi thử lại.",
     "settings.click_add_a_new_application_key_enter_any_name_of_key_leave_the_other_se": ", nhấp Add a New Application Key, nhập tên tùy ý vào Name of Key, giữ nguyên các cài đặt khác rồi tạo khóa.",
     "settings.click_connect_in_the_left_sidebar_and_choose_the_cloud_storage_you_want": ", nhấp Connect ở thanh bên trái rồi chọn dịch vụ lưu trữ đám mây muốn kết nối.",
     "settings.click_create_a_bucket_enter_only_the_bucket_name_leave_the_other_setting": ", nhấp Create a Bucket, chỉ nhập tên vùng chứa, giữ nguyên các cài đặt khác rồi tạo.",

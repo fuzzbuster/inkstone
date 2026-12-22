@@ -626,6 +626,7 @@ export const EN_US_MESSAGES = {
     "settings.clean_up": "Clean up",
     "settings.cleaned_value0_attachments": "Cleaned {value0} attachments",
     "settings.cleanup_failed": "Cleanup failed",
+    "settings.notes_changed_during_cleanup": "Notes changed during cleanup. Pause editing and try again.",
     "settings.click_add_a_new_application_key_enter_any_name_of_key_leave_the_other_se": ", click Add a New Application Key, enter any Name of Key, leave the other settings unchanged, and create it.",
     "settings.click_connect_in_the_left_sidebar_and_choose_the_cloud_storage_you_want": ", click Connect in the left sidebar, and choose the cloud storage you want to attach.",
     "settings.click_create_a_bucket_enter_only_the_bucket_name_leave_the_other_setting": ", click Create a Bucket, enter only the bucket name, leave the other settings unchanged, and create it.",

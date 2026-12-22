@@ -627,6 +627,7 @@ export const ZH_CN_MESSAGES = {
     "settings.clean_up": "清理",
     "settings.cleaned_value0_attachments": "已清理 {value0} 个附件",
     "settings.cleanup_failed": "清理失败",
+    "settings.notes_changed_during_cleanup": "清理期间有笔记发生变化，请暂停编辑后重试。",
     "settings.click_add_a_new_application_key_enter_any_name_of_key_leave_the_other_se": "，点击 Add a New Application Key，随便输入 Name of Key，其他地方不动，然后创建。",
     "settings.click_connect_in_the_left_sidebar_and_choose_the_cloud_storage_you_want": "，在左侧栏点击“连接”，选择你要连接的储存即可。",
     "settings.click_create_a_bucket_enter_only_the_bucket_name_leave_the_other_setting": "，点击创建一个桶，只输入桶名字，其他地方不修改，然后创建。",

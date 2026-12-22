@@ -328,6 +328,7 @@ filesRoutes.post('/prune', requireAuth, async (c) => {
 
   let removed = 0
   let freedBytes = 0
+  let scanChanged = false
   let statements: D1PreparedStatement[] = []
   const operations: Array<
     { kind: 'queue' | 'mapping' } | { kind: 'delete'; file: AttachmentRow }
@@ -335,7 +336,11 @@ filesRoutes.post('/prune', requireAuth, async (c) => {
 
   const flush = async () => {
     if (!statements.length) return
+    statements.push(c.env.DB.prepare(
+      `SELECT 1 FROM changes WHERE user_id = ?1 AND entity = 'note' AND seq > ?2 LIMIT 1`,
+    ).bind(userId, scanCursor))
     const results = await c.env.DB.batch(statements)
+    scanChanged ||= results[results.length - 1]!.results.length > 0
     results.forEach((result, index) => {
       const operation = operations[index]
       if (operation?.kind === 'delete' && result.meta.changes) {
@@ -419,5 +424,8 @@ filesRoutes.post('/prune', requireAuth, async (c) => {
     console.warn('[inkstone] Attachment cleanup will retry later:', error)
     return { processed: 0, pending: true }
   })
+  if (scanChanged) {
+    throw ApiError.conflict('Notes changed during cleanup. Pause editing and try again.')
+  }
   return c.json({ removed, freedBytes, cleanupPending: cleanup.pending })
 })

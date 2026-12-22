@@ -1,7 +1,17 @@
+const target = new URL(process.argv[2] ?? 'http://localhost:7712')
+const BASE = target.origin
+const https = target.protocol === 'https:'
+const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(target.hostname)
+if (target.href !== `${BASE}/` || (!https && target.protocol !== 'http:')) {
+  throw new Error('The API test target must be an HTTP or HTTPS origin')
+}
+if (!loopback && (!https || process.env.INKSTONE_E2E_DISPOSABLE_ORIGIN !== BASE)) {
+  throw new Error('Set INKSTONE_E2E_DISPOSABLE_ORIGIN to the exact HTTPS origin of a disposable Worker')
+}
 
-
-
-const BASE = process.argv[2] ?? 'http://localhost:7712'
+const sessionCookiePrefix = https ? '__Host-inkstone_session=' : 'inkstone_session='
+const ownerPassword = `e2e-${crypto.randomUUID()}`
+const updatedOwnerPassword = `e2e-${crypto.randomUUID()}`
 let pass = 0
 let fail = 0
 
@@ -13,6 +23,18 @@ function check(name, cond, extra = '') {
     fail++
     console.log(`  ✗ ${name} ${extra}`)
   }
+}
+
+function responseStatus({ status, data, ray }) {
+  const code = data?.error?.code
+  const safeCode = typeof code === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(code) ? ` ${code}` : ''
+  const rayId = typeof ray === 'string' && /^[a-f0-9]+-[a-z]{3}$/i.test(ray) ? `, cf-ray=${ray}` : ''
+  return `HTTP ${status}${safeCode}${rayId}`
+}
+
+function requireCheck(name, cond, response) {
+  if (!cond) throw new Error(`${name} failed (${responseStatus(response)})`)
+  check(name, true)
 }
 
 function getSetCookie(response) {
@@ -37,12 +59,12 @@ function byteStream(total, chunkSize = 256 * 1024) {
   })
 }
 
-function makeClient() {
+function makeClient(request = fetch) {
   const jar = { cookie: '' }
   return {
     jar,
     async req(method, path, body, headers = {}) {
-      const res = await fetch(BASE + path, {
+      const res = await request(BASE + path, {
         method,
         headers: {
           'X-Inkstone-Client': '1',
@@ -53,13 +75,15 @@ function makeClient() {
         body: body !== undefined ? JSON.stringify(body) : undefined,
         redirect: 'manual',
       })
-      for (const c of res.headers.getSetCookie?.() ?? []) {
-        const kv = c.split(';')[0]
-        if (kv.startsWith('inkstone_session=')) jar.cookie = kv.split('=')[1] ? kv : ''
+      for (const cookie of getSetCookie(res)) {
+        const kv = cookie.split(';', 1)[0]
+        if (!kv.startsWith(sessionCookiePrefix)) continue
+        const secure = /;\s*Secure(?:;|$)/i.test(cookie)
+        jar.cookie = kv.length > sessionCookiePrefix.length && secure === https ? kv : ''
       }
       const isJson = res.headers.get('content-type')?.includes('json')
       const data = isJson ? await res.json().catch(() => null) : await res.text().catch(() => '')
-      return { status: res.status, data }
+      return { status: res.status, data, ray: res.headers.get('cf-ray') }
     },
   }
 }
@@ -151,12 +175,18 @@ async function importJson(client, bundle, filename = 'inkstone-export.json') {
 const owner = makeClient()
 
 console.log('[setup]')
-{
-  const s = await owner.req('GET', '/api/auth/session')
-  check('site name is Inkstone', s.data?.site?.name === 'Inkstone', JSON.stringify(s.data?.site))
-  check('fresh instance (not initialized)', s.data?.site?.initialized === false)
+const setup = await owner.req('GET', '/api/auth/session')
+requireCheck('site name is Inkstone', setup.status === 200 && setup.data?.site?.name === 'Inkstone', setup)
+requireCheck('fresh instance (not initialized)', setup.data.site.initialized === false, setup)
+const imageImportEnabled = setup.data.site.externalImageImportEnabled
+const imageFixtureUrl = imageImportEnabled ? URL.parse(process.env.INKSTONE_E2E_IMAGE_URL ?? '') : null
+if (imageImportEnabled && (imageFixtureUrl?.protocol !== 'https:' || imageFixtureUrl.username || imageFixtureUrl.password)) {
+  throw new Error('Set INKSTONE_E2E_IMAGE_URL to a direct HTTPS image fixture when external image import is enabled')
+}
 
+{
   const health = await fetch(BASE + '/api/health')
+  if (!health.ok) throw new Error(`Health endpoint failed (HTTP ${health.status})`)
   check('API responses disable MIME sniffing', health.headers.get('x-content-type-options') === 'nosniff')
   check('API responses deny framing', health.headers.get('x-frame-options') === 'DENY')
   check('API responses are not cached', health.headers.get('cache-control') === 'no-store')
@@ -164,7 +194,7 @@ console.log('[setup]')
 
 console.log('[register validation]')
 {
-  const bad = await owner.req('POST', '/api/auth/register', { username: 'Bad Name!', password: 'supersecret99' })
+  const bad = await owner.req('POST', '/api/auth/register', { username: 'Bad Name!', password: ownerPassword })
   check('invalid username -> 400', bad.status === 400 && bad.data?.error?.code === 'invalid_username')
   const weak = await owner.req('POST', '/api/auth/register', { username: 'owner-1', password: 'short' })
   check('weak password -> 400', weak.status === 400 && weak.data?.error?.code === 'weak_password')
@@ -180,12 +210,13 @@ console.log('[register validation]')
 
 console.log('[register owner]')
 {
-  const reg = await owner.req('POST', '/api/auth/register', { username: 'Owner-1', password: 'supersecret99', locale: 'zh-CN' })
-  check('register -> 201 owner', reg.status === 201 && reg.data?.user?.role === 'owner', JSON.stringify(reg.data?.error ?? reg.data?.user))
+  const reg = await owner.req('POST', '/api/auth/register', { username: 'Owner-1', password: ownerPassword, locale: 'zh-CN' })
+  requireCheck('register -> 201 owner', reg.status === 201 && reg.data?.user?.role === 'owner', reg)
   check('username normalized', reg.data?.user?.username === 'owner-1')
-  check('session cookie set', owner.jar.cookie.length > 0)
+  requireCheck('session cookie set', owner.jar.cookie.length > 0, reg)
 
   const notes = await owner.req('GET', '/api/notes?view=all')
+  requireCheck('registered owner can read notes', notes.status === 200, notes)
   const list = notes.data?.notes ?? notes.data?.items ?? []
   check('workspace starts with exactly two bilingual notes', Array.isArray(list) && list.length === 2, `status=${notes.status} n=${list.length}`)
   const englishWelcome = list.find((note) => /^Welcome to Inkstone/u.test(note.title ?? ''))
@@ -212,7 +243,7 @@ console.log('[register owner]')
     check('English welcome note documents Windows shortcuts only', /Ctrl \+ K/u.test(content) && !/[⌘]|\b(?:Command|Cmd|macOS)\b/u.test(content))
   }
 
-  const dup = await owner.req('POST', '/api/auth/register', { username: 'other', password: 'supersecret99' })
+  const dup = await owner.req('POST', '/api/auth/register', { username: 'other', password: ownerPassword })
   check('registration closed after first user', dup.status === 403 && dup.data?.error?.code === 'registration_closed')
 }
 
@@ -268,7 +299,7 @@ console.log('[profile]')
   const wrongIdentity = makeClient()
   const displayNameLogin = await wrongIdentity.req('POST', '/api/auth/login', {
     username: 'Owner Notes',
-    password: 'supersecret99',
+    password: ownerPassword,
   })
   check('display name cannot replace the sign-in username', displayNameLogin.status === 401)
   const session = await owner.req('GET', '/api/auth/session')
@@ -701,16 +732,21 @@ console.log('[folder subtree integrity]')
       owner.req('PATCH', `/api/folders/${left.data.id}`, { parentId: right.data.id }),
       owner.req('PATCH', `/api/folders/${right.data.id}`, { parentId: left.data.id }),
     ])
+    const [success, rejected] = leftMove.status === 200 ? [leftMove, rightMove] : [rightMove, leftMove]
     check(
       'concurrent cross-moves cannot create a folder cycle',
-      [leftMove.status, rightMove.status].sort((a, b) => a - b).join(',') === '200,409',
-      `statuses=${leftMove.status},${rightMove.status}`,
+      success.status === 200 && (
+        (rejected.status === 400 && rejected.data?.error?.code === 'bad_request') ||
+        (rejected.status === 409 && rejected.data?.error?.code === 'conflict')
+      ),
+      [leftMove, rightMove].map(responseStatus).join(' / '),
     )
     const folders = await owner.req('GET', '/api/folders')
     const leftAfter = folders.data?.folders?.find((item) => item.id === left.data.id)
     const rightAfter = folders.data?.folders?.find((item) => item.id === right.data.id)
-    check('folder graph remains acyclic',
-      !(leftAfter?.parentId === right.data.id && rightAfter?.parentId === left.data.id))
+    const [moved, root] = leftMove.status === 200 ? [leftAfter, rightAfter] : [rightAfter, leftAfter]
+    check('only the accepted cross-move is persisted',
+      folders.status === 200 && Boolean(moved && root) && moved.parentId === root.id && root.parentId === null)
   }
 
   const folder = await owner.req('POST', '/api/folders', { name: '\u5f85\u5220\u9664\u6811' })
@@ -991,13 +1027,39 @@ console.log('[import atomicity]')
 
 console.log('[protected share attachment]')
 if (noteId) {
-  const importDisabled = await owner.req('POST', '/api/files/localize-image', {
-    noteId, url: 'https://images.example/picture.png',
-  })
-  check(
-    'external image import is disabled on the default local Worker',
-    importDisabled.status === 503 && importDisabled.data?.error?.code === 'external_image_unavailable',
-  )
+  if (imageFixtureUrl) {
+    const source = await fetch(imageFixtureUrl, {
+      headers: { Accept: 'image/*' }, redirect: 'error', signal: AbortSignal.timeout(10_000),
+    })
+    const mime = source.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase()
+    if (!source.ok || !mime?.startsWith('image/')) {
+      throw new Error(`HTTPS image fixture unavailable (HTTP ${source.status})`)
+    }
+    const bytes = Buffer.from(await source.arrayBuffer())
+    const imported = await owner.req('POST', '/api/files/localize-image', { noteId, url: imageFixtureUrl.href })
+    const attachmentId = imported.data?.id
+    const downloaded = attachmentId ? await fetch(`${BASE}/api/files/${encodeURIComponent(attachmentId)}`, {
+      headers: { Cookie: owner.jar.cookie },
+    }) : null
+    check(
+      'external image import preserves MIME type and bytes',
+      bytes.length > 0 && imported.status === 201 && imported.data?.mime === mime && imported.data?.size === bytes.length &&
+        downloaded?.status === 200 && downloaded.headers.get('content-type') === mime &&
+        Buffer.from(await downloaded.arrayBuffer()).equals(bytes),
+      `import=${responseStatus(imported)} download=${downloaded?.status ?? 'unavailable'}`,
+    )
+    if (attachmentId) {
+      const removed = await owner.req('DELETE', `/api/files/${encodeURIComponent(attachmentId)}`)
+      requireCheck('remove imported image fixture', removed.status === 200, removed)
+    }
+  } else {
+    const importDisabled = await owner.req('POST', '/api/files/localize-image', {
+      noteId, url: 'https://images.example/picture.png',
+    })
+    check('external image import rejects requests when disabled',
+      importDisabled.status === 503 && importDisabled.data?.error?.code === 'external_image_unavailable',
+      responseStatus(importDisabled))
+  }
 
   const streamedOversize = await fetch(BASE + '/api/files', {
     method: 'POST',
@@ -1209,14 +1271,24 @@ console.log('[raw note sharing]')
     correct.status === 200 && correct.data === content &&
       unlocked.status === 200 && unlocked.data?.share?.rawUrl === undefined)
 
-  const wrongStatuses = []
-  for (const path of [rawPath, publicPath, rawPath, publicPath, rawPath]) {
-    wrongStatuses.push((await reader.req('POST', path, { password: 'invalid-passcode' })).status)
+  const undici = loopback ? null : await import('undici')
+  const dispatcher = undici ? new undici.EnvHttpProxyAgent({ connections: 1, pipelining: 1 }) : null
+  const throttleReader = dispatcher ? makeClient((url, init) => undici.fetch(url, { ...init, dispatcher })) : reader
+  try {
+    const failures = []
+    for (const path of [rawPath, publicPath, rawPath, publicPath, rawPath]) {
+      failures.push(await throttleReader.req('POST', path, { password: 'invalid-passcode' }))
+    }
+    const rawThrottled = await throttleReader.req('POST', rawPath, { password })
+    const renderedThrottled = await throttleReader.req('POST', publicPath, { password })
+    check('raw and rendered readers share the same passcode throttle',
+      failures.every(({ status, data }) => status === 401 && data?.error?.code === 'password_invalid') &&
+        [rawThrottled, renderedThrottled].every(({ status, data }) =>
+          status === 429 && data?.error?.code === 'too_many_attempts'),
+      [...failures, rawThrottled, renderedThrottled].map(responseStatus).join(' / '))
+  } finally {
+    await dispatcher?.close()
   }
-  const throttled = await reader.req('POST', rawPath, { password })
-  check('raw and rendered readers share the same passcode throttle',
-    wrongStatuses.every((status) => status === 401) && throttled.status === 429 &&
-      throttled.data?.error?.code === 'too_many_attempts')
 
   const expiring = await owner.req('POST', sharePath, { password: null, expiresIn: 1 })
   const expiresAt = expiring.data?.share?.expiresAt ?? 0
@@ -1332,25 +1404,29 @@ console.log('[revocable session]')
 
 console.log('[login]')
 {
-  const login = await owner.req('POST', '/api/auth/login', { username: 'OWNER-1', password: 'supersecret99' })
-  check('login case-insensitive username', login.status === 200 && login.data?.user?.username === 'owner-1')
+  const login = await owner.req('POST', '/api/auth/login', { username: 'OWNER-1', password: ownerPassword })
+  requireCheck('login case-insensitive username and receive a session cookie',
+    login.status === 200 && login.data?.user?.username === 'owner-1' && Boolean(owner.jar.cookie), login)
 }
 
 console.log('[registration toggle]')
 {
   const status0 = await owner.req('GET', '/api/auth/session')
+  requireCheck('owner session survives login', status0.status === 200 && status0.data?.user?.role === 'owner', status0)
   check('default closed', status0.data?.site?.registrationOpen === false)
 
   const wrongPw = await owner.req('PUT', '/api/settings/registration', { enabled: true, password: 'wrong-password' })
   check('toggle with wrong password -> 401', wrongPw.status === 401 && wrongPw.data?.error?.code === 'wrong_password')
 
-  const open = await owner.req('PUT', '/api/settings/registration', { enabled: true, password: 'supersecret99' })
-  check('owner opens registration', open.status === 200 && open.data?.registrationOpen === true)
+  const open = await owner.req('PUT', '/api/settings/registration', { enabled: true, password: ownerPassword })
+  requireCheck('owner opens registration', open.status === 200 && open.data?.registrationOpen === true, open)
 
   const member = makeClient()
-  const reg2 = await member.req('POST', '/api/auth/register', { username: 'second-user', password: 'supersecret99', locale: 'en-US' })
-  check('second user registers while open (member)', reg2.status === 201 && reg2.data?.user?.role === 'member')
+  const reg2 = await member.req('POST', '/api/auth/register', { username: 'second-user', password: ownerPassword, locale: 'en-US' })
+  requireCheck('second user registers while open (member) and receives a session cookie',
+    reg2.status === 201 && reg2.data?.user?.role === 'member' && Boolean(member.jar.cookie), reg2)
   const memberNotes = await member.req('GET', '/api/notes?view=all')
+  requireCheck('registered member can read notes', memberNotes.status === 200, memberNotes)
   const memberList = memberNotes.data?.notes ?? memberNotes.data?.items ?? []
   const memberEnglishWelcome = memberList.find((note) => /^Welcome to Inkstone/u.test(note.title ?? ''))
   const memberChineseWelcome = memberList.find(
@@ -1646,14 +1722,14 @@ console.log('[registration toggle]')
   }
   if (privateFolder.data?.id) await owner.req('DELETE', `/api/folders/${privateFolder.data.id}`)
 
-  const memberTry = await member.req('PUT', '/api/settings/registration', { enabled: false, password: 'supersecret99' })
+  const memberTry = await member.req('PUT', '/api/settings/registration', { enabled: false, password: ownerPassword })
   check('member cannot toggle -> 403', memberTry.status === 403)
 
-  const close = await owner.req('PUT', '/api/settings/registration', { enabled: false, password: 'supersecret99' })
+  const close = await owner.req('PUT', '/api/settings/registration', { enabled: false, password: ownerPassword })
   check('owner closes registration', close.status === 200 && close.data?.registrationOpen === false)
 
   const third = makeClient()
-  const reg3 = await third.req('POST', '/api/auth/register', { username: 'third-user', password: 'supersecret99' })
+  const reg3 = await third.req('POST', '/api/auth/register', { username: 'third-user', password: ownerPassword })
   check('closed again -> 403', reg3.status === 403 && reg3.data?.error?.code === 'registration_closed')
 }
 
@@ -1768,8 +1844,9 @@ console.log('[MCP request limits and delegated permissions]')
 console.log('[change password kicks other devices]')
 {
   const deviceB = makeClient()
-  const loginB = await deviceB.req('POST', '/api/auth/login', { username: 'owner-1', password: 'supersecret99' })
-  check('second device login', loginB.status === 200 && deviceB.jar.cookie !== owner.jar.cookie)
+  const loginB = await deviceB.req('POST', '/api/auth/login', { username: 'owner-1', password: ownerPassword })
+  requireCheck('second device login',
+    loginB.status === 200 && Boolean(deviceB.jar.cookie) && deviceB.jar.cookie !== owner.jar.cookie, loginB)
 
   const key = await deviceB.req('POST', '/api/mcp/keys', { name: 'Before password change' })
   check('existing MCP API key authenticates', key.status === 201 && (await mcpInitialize(key.data.token)) === 200)
@@ -1781,7 +1858,7 @@ console.log('[change password kicks other devices]')
     response_types: ['code'],
   })
   const clientId = clientRegistration.data?.client_id
-  if (!clientId) throw new Error(`MCP client registration failed with HTTP ${clientRegistration.status}`)
+  requireCheck('MCP client registration', clientRegistration.status === 201 && Boolean(clientId), clientRegistration)
   const authorization = await authorizeMcp(clientId, deviceB.jar.cookie)
   const grant = await mcpToken({ ...authorization, grant_type: 'authorization_code' })
   check('existing OAuth access token authenticates', grant.status === 200 && (await mcpInitialize(grant.data.access_token)) === 200)
@@ -1789,18 +1866,18 @@ console.log('[change password kicks other devices]')
 
   const wrongCurrent = await deviceB.req('POST', '/api/auth/password', {
     currentPassword: 'nope-nope',
-    newPassword: 'supersecret100',
+    newPassword: updatedOwnerPassword,
   })
   check('change with wrong current -> 401', wrongCurrent.status === 401 && wrongCurrent.data?.error?.code === 'wrong_password')
 
   const preChangeCookie = deviceB.jar.cookie
   const change = await deviceB.req('POST', '/api/auth/password', {
-    currentPassword: 'supersecret99',
-    newPassword: 'supersecret100',
+    currentPassword: ownerPassword,
+    newPassword: updatedOwnerPassword,
   })
-  check('change password', change.status === 200)
-  check('password change rotates the current session token',
-    Boolean(deviceB.jar.cookie) && deviceB.jar.cookie !== preChangeCookie)
+  requireCheck('change password', change.status === 200, change)
+  requireCheck('password change rotates the current session token',
+    Boolean(deviceB.jar.cookie) && deviceB.jar.cookie !== preChangeCookie, change)
   const copiedOldSession = makeClient()
   copiedOldSession.jar.cookie = preChangeCookie
   const copiedOldSessionInfo = await copiedOldSession.req('GET', '/api/auth/session')
@@ -1809,7 +1886,7 @@ console.log('[change password kicks other devices]')
   const sessionA = await owner.req('GET', '/api/auth/session')
   check('device A revoked after change', sessionA.data?.user === null)
   const sessionB = await deviceB.req('GET', '/api/auth/session')
-  check('device B survives', Boolean(sessionB.data?.user))
+  requireCheck('device B survives', sessionB.status === 200 && Boolean(sessionB.data?.user), sessionB)
 
   check('password change revokes the MCP API key', key.data?.token && (await mcpInitialize(key.data.token)) === 401)
   check('password change revokes OAuth access tokens', grant.data?.access_token && (await mcpInitialize(grant.data.access_token)) === 401)
@@ -1831,10 +1908,10 @@ console.log('[change password kicks other devices]')
   check('OAuth grants only approved share access', readGrant.status === 200 && shareGrant.status === 200
     && readGrant.data?.scope === 'notes:read' && shareGrant.data?.scope?.split(' ').includes('notes:share'))
 
-  const oldPw = await owner.req('POST', '/api/auth/login', { username: 'owner-1', password: 'supersecret99' })
+  const oldPw = await owner.req('POST', '/api/auth/login', { username: 'owner-1', password: ownerPassword })
   check('old password rejected', oldPw.status === 401)
-  const newPw = await owner.req('POST', '/api/auth/login', { username: 'owner-1', password: 'supersecret100' })
-  check('new password works', newPw.status === 200)
+  const newPw = await owner.req('POST', '/api/auth/login', { username: 'owner-1', password: updatedOwnerPassword })
+  requireCheck('new password works', newPw.status === 200 && Boolean(owner.jar.cookie), newPw)
   await deviceB.req('POST', '/api/auth/logout')
 }
 
@@ -1846,19 +1923,19 @@ console.log('[realtime origin boundary]')
   check('cross-origin WebSocket handshakes are rejected', crossOrigin.status === 403)
 }
 
-console.log('[throttle]')
-{
+if (loopback) {
+  console.log('[throttle]')
   const attacker = makeClient()
   for (let i = 1; i <= 5; i++) {
     const bad = await attacker.req('POST', '/api/auth/login', { username: 'owner-1', password: 'wrong-password' })
     check(`wrong password #${i} -> 401`, bad.status === 401 && bad.data?.error?.code === 'invalid_credentials', `status=${bad.status}`)
   }
-  const locked = await attacker.req('POST', '/api/auth/login', { username: 'owner-1', password: 'supersecret100' })
+  const locked = await attacker.req('POST', '/api/auth/login', { username: 'owner-1', password: updatedOwnerPassword })
   check('locked out even with correct password -> 429', locked.status === 429 && locked.data?.error?.code === 'too_many_attempts')
   const otherIp = await attacker.req(
     'POST',
     '/api/auth/login',
-    { username: 'owner-1', password: 'supersecret100' },
+    { username: 'owner-1', password: updatedOwnerPassword },
     { 'CF-Connecting-IP': '203.0.113.9' },
   )
   check(
@@ -1866,10 +1943,8 @@ console.log('[throttle]')
     otherIp.status === 200 && otherIp.data?.user?.username === 'owner-1',
     `status=${otherIp.status}`,
   )
-}
 
-console.log('[pre-computation throttle]')
-{
+  console.log('[pre-computation throttle]')
   const parallel = makeClient()
   const attempts = await Promise.all(Array.from({ length: 10 }, () =>
     parallel.req(
@@ -1885,6 +1960,8 @@ console.log('[pre-computation throttle]')
     `statuses=${attempts.map((result) => result.status).join(',')}`)
   check('pre-computation throttle returns only explicit auth outcomes',
     attempts.every((result) => result.status === 401 || result.status === 429))
+} else {
+  console.log('[login throttle tests with controlled client IPs run on loopback]')
 }
 
 console.log(`\n${pass} passed, ${fail} failed`)

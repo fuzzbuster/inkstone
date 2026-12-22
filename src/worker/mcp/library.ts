@@ -950,7 +950,7 @@ export async function createMcpShare(
         : null
       const replacePassword = input.password === null || typeof input.password === 'string'
       const passwordHash = typeof input.password === 'string' && input.password
-        ? await hashPassword(input.password)
+        ? await hashPassword(input.password, context.env.CREDENTIAL_VAULT)
         : null
       const written = await context.env.DB.prepare(
         `INSERT INTO shares (slug, note_id, user_id, password_hash, expires_at, views, created_at)

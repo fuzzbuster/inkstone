@@ -2,9 +2,10 @@ import { Hono } from 'hono'
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest'
 import { initializeDatabase } from '../src/worker/db/schema'
+import { CredentialVault } from '../src/worker/durable/credential-vault'
 import type { AppBindings, Env } from '../src/worker/env'
 import { errorResponse } from '../src/worker/lib/errors'
-import { hashPassword } from '../src/worker/lib/password'
+import { hashPassword, PASSWORD_DERIVATION_PATH } from '../src/worker/lib/password'
 import { MCP_CREDENTIAL_VERSION_PREFIX } from '../src/worker/lib/password-change'
 import { completePasswordLogin, createSession, hashToken } from '../src/worker/lib/session-store'
 import { hashOpaqueToken, totpCodeForStep } from '../src/worker/lib/totp'
@@ -28,10 +29,14 @@ const userId = '1'.repeat(26)
 const otherId = '2'.repeat(26)
 const oldPassword = 'old fixture password'
 const newPassword = 'new fixture password'
+const derivationVault = new CredentialVault({} as DurableObjectState)
 const vault = {
   idFromName: () => 'fixture',
   get: () => ({
     async fetch(url: string, init: { body: string }) {
+      if (new URL(url).pathname === PASSWORD_DERIVATION_PATH) {
+        return derivationVault.fetch(new Request(url, init))
+      }
       const body = JSON.parse(init.body)
       return url.endsWith('/encrypt')
         ? Response.json({ ciphertext: JSON.stringify(body.value) })
@@ -115,6 +120,22 @@ async function sessionIds(): Promise<string[]> {
   const { results } = await db.prepare('SELECT id FROM sessions WHERE user_id = ?1').bind(userId).all<{ id: string }>()
   return results.map(({ id }) => id)
 }
+
+it.each(['fixture', 'unknown'])('returns a server error if password derivation fails for %s', async (username) => {
+  const unavailable = {
+    idFromName: () => 'unavailable',
+    get: () => ({ fetch: async () => new Response(null, { status: 503 }) }),
+  } as unknown as DurableObjectNamespace
+  const response = await post('/login', { username, password: oldPassword }, undefined, {
+    ...env, CREDENTIAL_VAULT: unavailable,
+  })
+  expect(response.status).toBe(500)
+  expect(await response.json()).toMatchObject({ error: { code: 'internal' } })
+  expect(response.headers.get('Set-Cookie')).toBeNull()
+  const { results } = await db.prepare("SELECT key FROM login_attempts WHERE key NOT LIKE 'login-work%'").all()
+  expect(results).toEqual([])
+  expect((await login()).status).toBe(200)
+})
 
 it('revokes outstanding two-factor login challenges when the password changes', async () => {
   const { recoveryCodes } = await confirmTotp(await startTotp())

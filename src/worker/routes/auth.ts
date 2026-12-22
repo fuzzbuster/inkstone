@@ -152,6 +152,7 @@ authRoutes.post('/register', async (c) => {
   const db = c.env.DB
   const id = newId()
   const now = Date.now()
+  const passwordHash = await hashPassword(body.password!, c.env.CREDENTIAL_VAULT)
   const result = await db
     .prepare(
       `INSERT INTO users
@@ -163,7 +164,7 @@ authRoutes.post('/register', async (c) => {
            OR COALESCE((SELECT value FROM app_meta WHERE key = 'setting:allow_registration'), '0') = '1'
        ON CONFLICT(username) DO NOTHING`,
     )
-    .bind(id, username, await hashPassword(body.password!), JSON.stringify(settingsFor(locale)), now)
+    .bind(id, username, passwordHash, JSON.stringify(settingsFor(locale)), now)
     .run()
 
   if (!result.meta.changes) {
@@ -216,9 +217,9 @@ authRoutes.post('/login', async (c) => {
     password.length <= PASSWORD_MAX_LENGTH &&
     isPasswordHash(row.password_hash)
   ) {
-    valid = await verifyPassword(password, row.password_hash)
+    valid = await verifyPassword(password, row.password_hash, c.env.CREDENTIAL_VAULT)
   } else {
-    await dummyVerify()
+    await dummyVerify(c.env.CREDENTIAL_VAULT)
   }
 
   if (!valid || !row) {
@@ -341,8 +342,8 @@ authRoutes.post('/password', async (c) => {
   if (weak) throw new ApiError(400, 'weak_password', weak)
 
   const db = c.env.DB
-  const expectedHash = await requireCurrentPassword(db, user.id, body.currentPassword)
-  const newHash = await hashPassword(body.newPassword!)
+  const expectedHash = await requireCurrentPassword(c.env, user.id, body.currentPassword)
+  const newHash = await hashPassword(body.newPassword!, c.env.CREDENTIAL_VAULT)
   const update = await db.prepare(`UPDATE users SET password_hash = ?1 WHERE id = ?2 AND password_hash = ?3`)
     .bind(newHash, user.id, expectedHash)
     .run()

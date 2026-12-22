@@ -19,7 +19,7 @@ settingsRoutes.put('/registration', async (c) => {
   if (user.role !== 'owner') throw ApiError.forbidden('Only the owner can change this setting')
   const body = await readJson<{ enabled?: boolean; password?: string }>(c, 4096)
   if (typeof body.enabled !== 'boolean') throw ApiError.badRequest('Missing enabled parameter')
-  await requireCurrentPassword(c.env.DB, user.id, body.password)
+  await requireCurrentPassword(c.env, user.id, body.password)
   await setAllowRegistration(c.env.DB, body.enabled)
   await commitChange(c, 'site', user.id, 'upsert')
   return c.json({ ok: true, registrationOpen: body.enabled })

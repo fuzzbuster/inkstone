@@ -1,4 +1,5 @@
 import { fromBase64Url, fromUtf8, toBase64Url, utf8 } from '../lib/encoding'
+import { decodeScryptSalt, deriveScrypt, PASSWORD_DERIVATION_PATH, PASSWORD_MAX_LENGTH } from '../lib/password'
 
 
 const MASTER_KEY_NAME = 'backup-master-key-v1'
@@ -24,7 +25,16 @@ export class CredentialVault implements DurableObject {
     const body = await readBody(request)
     if (!body) return jsonError(400, 'invalid_request')
 
-    if (new URL(request.url).pathname === '/encrypt') {
+    const path = new URL(request.url).pathname
+    if (path === PASSWORD_DERIVATION_PATH) {
+      const salt = decodeScryptSalt(body.salt)
+      if (typeof body.password !== 'string' || body.password.length > PASSWORD_MAX_LENGTH || !salt) {
+        return jsonError(400, 'invalid_request')
+      }
+      return new Response(toBase64Url(await deriveScrypt(body.password, salt)))
+    }
+
+    if (path === '/encrypt') {
       if (!isScope(body.scope) || !isCredentialRecord(body.scope, body.value)) {
         return jsonError(400, 'invalid_request')
       }
@@ -34,7 +44,7 @@ export class CredentialVault implements DurableObject {
       return Response.json({ ciphertext })
     }
 
-    if (new URL(request.url).pathname === '/decrypt') {
+    if (path === '/decrypt') {
       if (
         !isScope(body.scope) ||
         typeof body.ciphertext !== 'string' ||

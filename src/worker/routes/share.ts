@@ -134,7 +134,7 @@ shareManageRoutes.post('/:noteId', async (c) => {
     body.password === null
       ? null
       : typeof body.password === 'string' && body.password
-        ? await hashPassword(body.password)
+        ? await hashPassword(body.password, c.env.CREDENTIAL_VAULT)
         : null
 
   const written = await c.env.DB.prepare(
@@ -229,7 +229,7 @@ async function readShare(c: Context<AppBindings>, slug: string, format: 'json' |
       }
       throw err
     }
-    if (!(await verifyPassword(password, share.password_hash))) {
+    if (!(await verifyPassword(password, share.password_hash, c.env.CREDENTIAL_VAULT))) {
       await recordLoginFailure(c.env.DB, throttleKeys)
       return c.json({ error: { code: 'password_invalid', message: "Incorrect passcode" } }, 401)
     }

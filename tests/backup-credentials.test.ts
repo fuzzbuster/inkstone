@@ -4,9 +4,10 @@ import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import type { BackupTarget, BackupTargetEditInput, BackupTargetInput } from '../src/shared/types'
 import { SCHEMA_STATEMENTS } from '../src/worker/db/schema'
+import { CredentialVault } from '../src/worker/durable/credential-vault'
 import type { AppBindings, Env } from '../src/worker/env'
 import { errorResponse } from '../src/worker/lib/errors'
-import { hashPassword } from '../src/worker/lib/password'
+import { hashPassword, PASSWORD_DERIVATION_PATH } from '../src/worker/lib/password'
 import { backupRoutes } from '../src/worker/routes/backup'
 
 const currentPassword = 'test-inkstone-password'
@@ -34,14 +35,18 @@ app.route('/', backupRoutes)
 let runtime: Miniflare
 let env: Env
 const vault = new Map<string, { scope: string; value: unknown }>()
+const derivationVault = new CredentialVault({} as DurableObjectState)
 const storedVault = {
   idFromName: () => 'test-vault',
   get: () => ({
     async fetch(url: string, init: RequestInit) {
-      const { scope, value, ciphertext } = await new Request(url, init).json() as {
+      const request = new Request(url, init)
+      const path = new URL(url).pathname
+      if (path === PASSWORD_DERIVATION_PATH) return derivationVault.fetch(request)
+      const { scope, value, ciphertext } = await request.json() as {
         scope: string; value: unknown; ciphertext: string
       }
-      if (new URL(url).pathname === '/encrypt') {
+      if (path === '/encrypt') {
         const token = crypto.randomUUID()
         vault.set(token, { scope, value })
         return Response.json({ ciphertext: token })

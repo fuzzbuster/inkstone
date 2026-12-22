@@ -11,7 +11,10 @@ export const SCRYPT_R = 8
 export const SCRYPT_P = 5
 
 const SCRYPT_KEY_BYTES = 32
+const SCRYPT_SALT_BYTES = 16
 const SCRYPT_MAX_MEMORY = 32 * 1024 * 1024
+const DERIVATION_SHARDS = 8
+export const PASSWORD_DERIVATION_PATH = '/derive-password'
 const HASH_PATTERN = /^scrypt\$16384\$8\$5\$([A-Za-z0-9_-]{22})\$([A-Za-z0-9_-]{43})$/
 const DUMMY_HASH =
   'scrypt$16384$8$5$ABEiM0RVZneImaq7zN3u_w$EzsVp6WklW-qw8-htpRdJyzAeyRHPzojfjgoy1qFiRw'
@@ -33,21 +36,26 @@ export function validateNewPassword(password: unknown): string | null {
   return null
 }
 
-export async function hashPassword(password: string): Promise<string> {
+export async function hashPassword(password: string, vault?: DurableObjectNamespace): Promise<string> {
   if (password.length > PASSWORD_MAX_LENGTH) throw new Error('password_too_long')
-  const salt = crypto.getRandomValues(new Uint8Array(16))
-  const hash = await deriveScrypt(password, salt)
-  return `scrypt$${SCRYPT_N}$${SCRYPT_R}$${SCRYPT_P}$${toBase64Url(salt)}$${toBase64Url(hash)}`
+  const salt = crypto.getRandomValues(new Uint8Array(SCRYPT_SALT_BYTES))
+  const hash = await derivePassword(password, salt, vault)
+  return `scrypt$${SCRYPT_N}$${SCRYPT_R}$${SCRYPT_P}$${toBase64Url(salt)}$${hash}`
 }
 
-export async function verifyPassword(password: string, stored: string): Promise<boolean> {
+export async function verifyPassword(
+  password: string,
+  stored: string,
+  vault?: DurableObjectNamespace,
+): Promise<boolean> {
   if (password.length > PASSWORD_MAX_LENGTH) return false
   const parsed = parsePasswordHash(stored)
   if (!parsed) return false
   try {
-    const actual = await deriveScrypt(password, parsed.salt)
-    return timingSafeEqual(toBase64Url(actual), parsed.expected)
-  } catch {
+    const actual = await derivePassword(password, parsed.salt, vault)
+    return timingSafeEqual(actual, parsed.expected)
+  } catch (error) {
+    if (vault) throw error
     return false
   }
 }
@@ -56,8 +64,12 @@ export function isPasswordHash(stored: string): boolean {
   return parsePasswordHash(stored) !== null
 }
 
-export async function dummyVerify(): Promise<void> {
-  await verifyPassword('definitely-not-the-password', DUMMY_HASH)
+export async function dummyVerify(vault?: DurableObjectNamespace): Promise<void> {
+  await verifyPassword('definitely-not-the-password', DUMMY_HASH, vault)
+}
+
+export function decodeScryptSalt(value: unknown): Uint8Array | null {
+  return decodeCanonicalBase64Url(value, SCRYPT_SALT_BYTES)
 }
 
 function parsePasswordHash(stored: string): ParsedPasswordHash | null {
@@ -67,14 +79,50 @@ function parsePasswordHash(stored: string): ParsedPasswordHash | null {
   try {
     const salt = fromBase64Url(match[1]!)
     const expectedBytes = fromBase64Url(match[2]!)
-    if (salt.byteLength !== 16 || expectedBytes.byteLength !== SCRYPT_KEY_BYTES) return null
+    if (salt.byteLength !== SCRYPT_SALT_BYTES || expectedBytes.byteLength !== SCRYPT_KEY_BYTES) return null
     return { salt, expected: match[2]! }
   } catch {
     return null
   }
 }
 
-function deriveScrypt(password: string, salt: Uint8Array): Promise<Uint8Array> {
+async function derivePassword(
+  password: string,
+  salt: Uint8Array,
+  vault?: DurableObjectNamespace,
+): Promise<string> {
+  if (!vault) return toBase64Url(await deriveScrypt(password, salt))
+
+  let derived: string | null
+  try {
+    const shard = crypto.getRandomValues(new Uint8Array(1))[0]! % DERIVATION_SHARDS
+    const stub = vault.get(vault.idFromName(`password-derivation-${shard}`))
+    const response = await stub.fetch(`https://credential-vault.internal${PASSWORD_DERIVATION_PATH}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password, salt: toBase64Url(salt) }),
+    })
+    derived = response.ok ? await response.text() : null
+  } catch {
+    derived = null
+  }
+  if (derived === null || !decodeCanonicalBase64Url(derived, SCRYPT_KEY_BYTES)) {
+    throw new Error('password_derivation_unavailable')
+  }
+  return derived
+}
+
+function decodeCanonicalBase64Url(value: unknown, size: number): Uint8Array | null {
+  if (typeof value !== 'string' || value.length !== Math.ceil(size * 4 / 3)) return null
+  try {
+    const bytes = fromBase64Url(value)
+    return bytes.byteLength === size && toBase64Url(bytes) === value ? bytes : null
+  } catch {
+    return null
+  }
+}
+
+export function deriveScrypt(password: string, salt: Uint8Array): Promise<Uint8Array> {
   return new Promise((resolve, reject) => {
     nodeScrypt(
       password,

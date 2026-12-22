@@ -289,7 +289,7 @@ async function resolveSecretUpdate(
     if (typeof currentPassword !== 'string' || !currentPassword) {
       throw new ApiError(403, 'backup_reauth_required', 'Enter your current Inkstone password', details)
     }
-    await requireCurrentPassword(c.env.DB, c.get('userId'), currentPassword)
+    await requireCurrentPassword(c.env, c.get('userId'), currentPassword)
     return incoming
   }
 

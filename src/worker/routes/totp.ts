@@ -41,7 +41,7 @@ totpRoutes.get('/status', requireAuth, async (c) => {
 
 totpRoutes.post('/setup', requireAuth, async (c) => {
   const body = await readJson<{ currentPassword?: unknown }>(c, 4096)
-  await requireCurrentPassword(c.env.DB, c.get('userId'), body.currentPassword)
+  await requireCurrentPassword(c.env, c.get('userId'), body.currentPassword)
   const user = c.get('user')
   return c.json(await startTotpSetup({
     env: c.env,
@@ -76,7 +76,7 @@ totpRoutes.delete('/setup', requireAuth, async (c) => {
 
 totpRoutes.post('/recovery-codes', requireAuth, async (c) => {
   const body = await readJson<{ currentPassword?: unknown; code?: unknown }>(c, 4096)
-  await requireCurrentPassword(c.env.DB, c.get('userId'), body.currentPassword)
+  await requireCurrentPassword(c.env, c.get('userId'), body.currentPassword)
   return c.json(await regenerateRecoveryCodes({
     env: c.env,
     userId: c.get('userId'),
@@ -86,7 +86,7 @@ totpRoutes.post('/recovery-codes', requireAuth, async (c) => {
 
 totpRoutes.delete('/', requireAuth, async (c) => {
   const body = await readJson<{ currentPassword?: unknown; code?: unknown }>(c, 4096)
-  await requireCurrentPassword(c.env.DB, c.get('userId'), body.currentPassword)
+  await requireCurrentPassword(c.env, c.get('userId'), body.currentPassword)
   await disableTotp({
     env: c.env,
     userId: c.get('userId'),

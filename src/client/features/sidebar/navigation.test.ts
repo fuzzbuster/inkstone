@@ -11,6 +11,7 @@ import { groupExplorerNotes } from './ExplorerNote';
 import { MobileLibraryFilters } from '../shell/MobileLibraryFilters';
 import { NoteList } from '../list/NoteList';
 import { FolderPicker } from '../folders/FolderPicker';
+import { CommandPalette } from '../command/CommandPalette';
 
 const folder: Folder = { id: 'folder', name: 'Project', parentId: null, icon: null, color: null, position: 0, createdAt: 1, updatedAt: 1 };
 const note: NoteSummary = { id: 'note', title: 'Nested note', excerpt: '', folderId: folder.id, tags: [], isPinned: false, isStarred: false, isArchived: false, wordCount: 0, charCount: 0, rev: 1, position: 0, createdAt: 1, updatedAt: 1, deletedAt: null };
@@ -24,7 +25,7 @@ beforeEach(async () => {
     vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
     await initI18n();
     useUi.setState({ ...originalUi, listCollapsed: true, view: 'all', folderId: null, activeNoteId: null, expandedFolders: [], mobilePane: 'list', searchList: false });
-    useNotes.setState({ ...originalNotes, folders: [folder], notes: { [note.id]: note }, tags: [], openNote: vi.fn(async (id) => { useUi.getState().setActiveNote(id); }) });
+    useNotes.setState({ ...originalNotes, hydrated: true, loading: false, folders: [folder], notes: { [note.id]: note }, tags: [], openNote: vi.fn(async (id) => { useUi.getState().setActiveNote(id); }) });
     container = document.createElement('div');
     document.body.append(container);
     root = createRoot(container);
@@ -102,6 +103,76 @@ describe('folder drag feedback', () => {
 });
 
 describe('explorer and collection navigation', () => {
+    it.each([
+        { hydrated: false, loading: false },
+        { hydrated: false, loading: true },
+        { hydrated: true, loading: true },
+    ])('waits for the initial library before creating and renaming a folder with %j', async (readiness) => {
+        let saved!: Folder;
+        let finishCreate!: () => void;
+        const created = new Promise<Folder>((resolve) => { finishCreate = () => resolve(saved); });
+        const create = vi.spyOn(api.folders, 'create').mockImplementation((input) => {
+            saved = { ...folder, ...input, id: input.id!, parentId: input.parentId ?? null };
+            return created;
+        });
+        const patch = vi.spyOn(api.folders, 'patch').mockImplementation(async (_id, input) => ({ ...saved, ...input }));
+        useNotes.setState({ ...readiness, folders: [], notes: {} });
+        await act(() => root.render(createElement(Sidebar)));
+        expect(button(container, t('common.new_folder')).disabled).toBe(true);
+        expect(button(container, t('sidebar.create_first_folder')).disabled).toBe(true);
+        await click(button(container, t('common.new_folder')));
+        expect(useNotes.getState().createFolder()).toBeNull();
+        expect(create).not.toHaveBeenCalled();
+        expect(container.querySelector(`input[aria-label="${t('sidebar.rename')}"]`)).toBeNull();
+
+        await act(() => useNotes.setState({ hydrated: true, loading: false, folders: [
+            { ...folder, id: 'existing', name: t('common.new_folder') },
+            { ...folder, id: 'existing-2', name: `${t('common.new_folder')} 2` },
+        ] }));
+        expect(button(container, t('common.new_folder')).disabled).toBe(false);
+        await click(button(container, t('common.new_folder')));
+        expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: `${t('common.new_folder')} 3`, parentId: null }));
+        const name = container.querySelector<HTMLInputElement>(`input[aria-label="${t('sidebar.rename')}"]`)!;
+        expect(name).not.toBeNull();
+        name.value = 'FOLDER-QA initial folder';
+        await act(() => name.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+        await act(async () => { finishCreate(); await created; });
+        expect(patch).toHaveBeenCalledExactlyOnceWith(saved.id, { name: 'FOLDER-QA initial folder' });
+        expect(useNotes.getState().folders.find((item) => item.id === saved.id)).toMatchObject({ name: 'FOLDER-QA initial folder', parentId: null });
+        expect(button(container, 'FOLDER-QA initial folder')).toBeTruthy();
+    });
+
+    it('offers the folder command after the initial library is ready', async () => {
+        Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
+        try {
+            useNotes.setState({ hydrated: false, loading: true });
+            await act(() => root.render(createElement(CommandPalette, { onClose: vi.fn(), initialQuery: '>' })));
+            expect(button(document, t('common.new_folder'))).toBeUndefined();
+            expect(button(document, t('common.new_note'))).toBeTruthy();
+            await act(() => useNotes.setState({ hydrated: true, loading: false }));
+            expect(button(document, t('common.new_folder'))).toBeTruthy();
+        } finally {
+            Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+        }
+    });
+
+    it('preserves the selected parent and entered name when creating a subfolder', async () => {
+        let saved!: Folder;
+        vi.spyOn(api.folders, 'create').mockImplementation(async (input) => {
+            saved = { ...folder, ...input, id: input.id!, parentId: input.parentId ?? null };
+            return saved;
+        });
+        const patch = vi.spyOn(api.folders, 'patch').mockImplementation(async (_id, input) => ({ ...saved, ...input }));
+        await act(() => root.render(createElement(Sidebar)));
+        await click(button(container.querySelector('[data-folder-drop-target]')!, t('common.more_actions')));
+        await click(button(document.querySelector('[role="menu"]')!, t('sidebar.new_subfolder')));
+        const name = container.querySelector<HTMLInputElement>(`input[aria-label="${t('sidebar.rename')}"]`)!;
+        name.value = 'FOLDER-QA child';
+        await act(() => name.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+        expect(patch).toHaveBeenCalledExactlyOnceWith(saved.id, { name: 'FOLDER-QA child' });
+        expect(useNotes.getState().folders.find((item) => item.id === saved.id)).toMatchObject({ name: 'FOLDER-QA child', parentId: folder.id });
+    });
+
     it('keeps the new subfolder name focused after closing the parent menu', async () => {
         const child = { ...folder, id: 'child', parentId: folder.id, name: 'New folder' };
         useUi.setState({ expandedFolders: [folder.id] });

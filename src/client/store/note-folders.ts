@@ -204,6 +204,8 @@ export function createFolderActions(options: FolderActionsOptions) {
 
     const actions: Pick<NotesState, 'createFolder' | 'patchFolder' | 'deleteFolder' | 'refreshFolders'> = {
         createFolder(input) {
+            if (!get().hydrated || get().loading)
+                return null;
             const parentId = input?.parentId ?? null;
             const current = get().folders;
             if (parentId && !current.some((folder) => folder.id === parentId))

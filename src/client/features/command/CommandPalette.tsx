@@ -50,6 +50,7 @@ export function CommandPalette({ onClose, initialQuery = '' }: {
     const folders = useNotes((s) => s.folders);
     const openNote = useNotes((s) => s.openNote);
     const createFolder = useNotes((s) => s.createFolder);
+    const folderReady = useNotes((s) => s.hydrated && !s.loading);
     const deleteNote = useNotes((s) => s.deleteNote);
     const patchNote = useNotes((s) => s.patchNote);
     const activeNoteId = useUi((s) => s.activeNoteId);
@@ -121,14 +122,14 @@ export function CommandPalette({ onClose, initialQuery = '' }: {
                 group: t('command.commands'),
                 run: () => void createContextualDrawing(),
             },
-            {
+            ...(folderReady ? [{
                 id: 'cmd-new-folder',
-                kind: 'command',
+                kind: 'command' as const,
                 label: t("common.new_folder"),
                 icon: <FolderPlus size={14}/>,
                 group: t("command.commands"),
                 run: () => void createFolder(),
-            },
+            }] : []),
             ...(activeNote && !activeNote.deletedAt && !activeDrawing ? [{
                 id: 'cmd-insert-drawing',
                 kind: 'command' as const,
@@ -280,6 +281,7 @@ export function CommandPalette({ onClose, initialQuery = '' }: {
         appearanceTheme,
         locale,
         createFolder,
+        folderReady,
         deleteNote,
         notes,
         openPanel,

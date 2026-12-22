@@ -148,7 +148,7 @@ describe('explorer and collection navigation', () => {
             useNotes.setState({ hydrated: false, loading: true });
             await act(() => root.render(createElement(CommandPalette, { onClose: vi.fn(), initialQuery: '>' })));
             expect(button(document, t('common.new_folder'))).toBeUndefined();
-            expect(button(document, t('common.new_note'))).toBeTruthy();
+            expect([...document.querySelectorAll('[role="option"]')].some((option) => option.textContent?.startsWith(t('common.new_note')))).toBe(true);
             await act(() => useNotes.setState({ hydrated: true, loading: false }));
             expect(button(document, t('common.new_folder'))).toBeTruthy();
         } finally {

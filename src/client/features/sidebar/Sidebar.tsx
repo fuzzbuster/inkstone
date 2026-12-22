@@ -257,6 +257,7 @@ export function FolderSection({ mobile = false }: { mobile?: boolean }) {
         for (const folder of path) useUi.getState().expandFolder(folder.id);
     }, [activeNoteId, activeFolderId, folders]);
     const createFolder = useNotes((s) => s.createFolder);
+    const folderReady = useNotes((s) => s.hydrated && !s.loading);
     const patchFolder = useNotes((s) => s.patchFolder);
     const expandFolder = useUi((s) => s.expandFolder);
     const [creating, setCreating] = useState(false);
@@ -378,14 +379,14 @@ export function FolderSection({ mobile = false }: { mobile?: boolean }) {
           <IconButton label={t('drawing.new_note')} size="sm" onClick={() => void createContextualDrawing()}><PencilRuler size={13}/></IconButton>
         </Tooltip>
         <Tooltip label={t("common.new_folder")}>
-          <IconButton label={t("common.new_folder")} size="sm" disabled={creating} onClick={() => void create(null)}>
+          <IconButton label={t("common.new_folder")} size="sm" disabled={creating || !folderReady} onClick={() => void create(null)}>
             <FolderPlus size={13}/>
           </IconButton>
         </Tooltip>
         </div>
       </div>
 
-      {tree.length === 0 ? (<button type="button" disabled={creating} onClick={() => void create(null)} className="mt-0.5 flex h-10 w-full items-center gap-2 rounded-[var(--r-md)] px-2 text-[12px] text-[var(--text-quaternary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)] disabled:pointer-events-none disabled:opacity-45 md:h-[30px]">
+      {tree.length === 0 ? (<button type="button" disabled={creating || !folderReady} onClick={() => void create(null)} className="mt-0.5 flex h-10 w-full items-center gap-2 rounded-[var(--r-md)] px-2 text-[12px] text-[var(--text-quaternary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)] disabled:pointer-events-none disabled:opacity-45 md:h-[30px]">
           <FolderPlus size={13}/>{t("sidebar.create_first_folder")}</button>) : null}
         <div role="tree" aria-label={t("navigation.folder")} className="mt-0.5 space-y-px">
           {tree.map((node, index) => (<FolderRow key={node.id} node={node} notesByFolder={notesByFolder} mobile={mobile} canOpenToSide={canOpenToSide} siblings={tree} index={index} parentNode={null} parentSiblings={[]} onCreateChild={create} onMove={move} onChooseParent={setMovingId} onEditAppearance={setAppearanceId} createdFolderId={createdFolderId} renamingId={renamingId} onStartRename={setRenamingId} onFinishRename={() => setRenamingId(null)}/>))}
@@ -427,6 +428,7 @@ function FolderRow({ node, notesByFolder, mobile, canOpenToSide, siblings, index
     const folders = useNotes((s) => s.folders ?? []);
     const patchFolder = useNotes((s) => s.patchFolder);
     const deleteFolder = useNotes((s) => s.deleteFolder);
+    const folderReady = useNotes((s) => s.hydrated && !s.loading);
     const patchNote = useNotes((s) => s.patchNote);
     const [dropState, setDropState] = useDropState<'none' | 'before' | 'inside' | 'after'>('none');
     const menu = useContextMenu();
@@ -518,7 +520,7 @@ function FolderRow({ node, notesByFolder, mobile, canOpenToSide, siblings, index
             useUi.getState().expandFolder(node.id);
             void useNotes.getState().createNote({ folderId: node.id });
         } },
-        { id: 'new-child', label: t("sidebar.new_subfolder"), icon: <FolderPlus size={13}/>, disabled: !canCreateChild, onSelect: () => onCreateChild(node.id) },
+        { id: 'new-child', label: t("sidebar.new_subfolder"), icon: <FolderPlus size={13}/>, disabled: !folderReady || !canCreateChild, onSelect: () => onCreateChild(node.id) },
         { id: 'appearance', label: t("folders.appearance"), icon: <Palette size={13}/>, onSelect: () => onEditAppearance(node.id) },
         { id: 'move-to', label: t("folders.move_to"), icon: <FolderInput size={13}/>, separatorBefore: true, onSelect: () => onChooseParent(node.id) },
         { id: 'move-earlier', label: t("sidebar.move_earlier"), icon: <ArrowUp size={13}/>, disabled: index === 0, onSelect: moveEarlier },

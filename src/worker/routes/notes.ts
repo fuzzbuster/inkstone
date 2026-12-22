@@ -11,6 +11,7 @@ import type {
   SortOrder,
   ViewKind,
 } from '@shared/types'
+import { indexNoteAttachments, indexVersionAttachments } from '../attachments/references'
 import type { AppBindings, Env } from '../env'
 import { hydrateNoteBody, readNoteBody, storeNoteBody, type StoredNoteBody } from '../db/note-bodies'
 import { NOTE_COLUMNS, NOTE_COLUMNS_FULL, splitTags, toNote, toNoteSummary, type NoteRow } from '../db/rows'
@@ -328,7 +329,9 @@ notesRoutes.post('/', async (c) => {
            AND content_hash = ?4 AND title = ?5 AND created_at = ?3 AND updated_at = ?3
       )`,
   ).bind(userId, id, now, hash, title)
-  const [insertResult] = await c.env.DB.batch([insert, ...derived, createChange])
+  const [insertResult] = await c.env.DB.batch([
+    insert, ...indexNoteAttachments(c.env.DB, id, userId, hash, stored), ...derived, createChange,
+  ])
   const created = await c.env.DB.prepare(
     `SELECT ${NOTE_COLUMNS_FULL} FROM notes n WHERE n.id = ?1 AND n.user_id = ?2`,
   )
@@ -396,6 +399,7 @@ notesRoutes.patch('/:id', async (c) => {
   const now = Math.max(Date.now(), row.updated_at + 1)
   const sets: string[] = []
   const binds: unknown[] = []
+  let stored: StoredNoteBody | null = null
   let contentChanged = false
   let newTitle = row.title
   let newContent = row.content
@@ -411,7 +415,7 @@ notesRoutes.patch('/:id', async (c) => {
       newContent = body.content
       newTitle = resolvedTitle
       const { words, chars } = countText(body.content)
-      const stored = await storeNoteBody(c.env, body.content)
+      stored = await storeNoteBody(c.env, body.content)
       push(sets, binds, 'content', stored.content)
       push(sets, binds, 'content_key', stored.content_key)
       push(sets, binds, 'content_hash', hash)
@@ -449,6 +453,7 @@ notesRoutes.patch('/:id', async (c) => {
   ).bind(...binds)
 
   const statements: D1PreparedStatement[] = [update]
+  if (stored) statements.push(...indexNoteAttachments(c.env.DB, id, userId, newHash, stored))
   let derivedTags: string[] | null = null
   let tagsChanged = false
 
@@ -469,6 +474,7 @@ notesRoutes.patch('/:id', async (c) => {
         ...mutationValues,
         body.preserveVersion ? 1 : 0, now, SNAPSHOT_INTERVAL_MS, bigChange ? 1 : 0,
       ),
+      ...indexVersionAttachments(c.env.DB, snapshotId, userId, row.content),
       c.env.DB.prepare(
         `DELETE FROM note_versions WHERE note_id = ?1
            AND EXISTS (SELECT 1 FROM note_versions WHERE id = ?9)
@@ -814,7 +820,12 @@ notesRoutes.post('/:id/duplicate', async (c) => {
     expectedUpdatedAt: now,
   }).statements
   try {
-    await c.env.DB.batch([insert, ...derived, changeStatement(c.env.DB, userId, 'note', id, 'upsert')])
+    await c.env.DB.batch([
+      insert,
+      ...indexNoteAttachments(c.env.DB, id, userId, hash, stored),
+      ...derived,
+      changeStatement(c.env.DB, userId, 'note', id, 'upsert'),
+    ])
   } catch (error) {
     if (body.id) {
       const existing = await c.env.DB.prepare(
@@ -922,11 +933,12 @@ notesRoutes.post('/:id/versions/:versionId/restore', async (c) => {
       userId,
       current.rev,
     )
+  const snapshotId = newId()
   const snapshot = c.env.DB.prepare(
     `INSERT INTO note_versions (id, note_id, user_id, title, content, size, created_at)
      SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
       WHERE ${shiftSqlPlaceholders(mutationGuard, 7)}`,
-  ).bind(newId(), id, userId, current.title, current.content, utf8ByteLength(current.content), now, ...mutationValues)
+  ).bind(snapshotId, id, userId, current.title, current.content, utf8ByteLength(current.content), now, ...mutationValues)
   const trimVersions = c.env.DB.prepare(
     `DELETE FROM note_versions WHERE note_id = ?1
        AND ${shiftSqlPlaceholders(mutationGuard, 1)}
@@ -952,7 +964,15 @@ notesRoutes.post('/:id/versions/:versionId/restore', async (c) => {
      SELECT ?1, 'note', ?2, 'upsert', ?3
       WHERE ${shiftSqlPlaceholders(mutationGuard, 3)}`,
   ).bind(userId, id, now, ...mutationValues)
-  const [updated] = await c.env.DB.batch([update, snapshot, trimVersions, ...derived, change])
+  const [updated] = await c.env.DB.batch([
+    update,
+    ...indexNoteAttachments(c.env.DB, id, userId, hash, stored),
+    snapshot,
+    ...indexVersionAttachments(c.env.DB, snapshotId, userId, current.content),
+    trimVersions,
+    ...derived,
+    change,
+  ])
   if (!updated?.meta.changes) {
     throw ApiError.conflict('This note was modified elsewhere', { server: await loadNote(c.env, userId, id) })
   }
@@ -1068,6 +1088,7 @@ async function rewriteInboundWikiLinks(
         WHERE id = ?1 AND user_id = ?2 AND rev = ?3
           AND content_hash = ?4 AND title = ?5 AND updated_at = ?6)`
       const guardValues = [note.id, userId, nextRev, hash, note.title, now] as const
+      const snapshotId = newId()
       const statements: D1PreparedStatement[] = [
         db.prepare(
           `UPDATE notes SET content = ?1, content_key = ?2, excerpt = ?3, word_count = ?4, char_count = ?5,
@@ -1075,11 +1096,13 @@ async function rewriteInboundWikiLinks(
             WHERE id = ?9 AND user_id = ?10 AND rev = ?11 AND content_hash = ?12`,
         ).bind(stored.content, stored.content_key, deriveExcerpt(content), words, chars, hash, nextRev, now,
           note.id, userId, note.rev, note.content_hash),
+        ...indexNoteAttachments(db, note.id, userId, hash, stored),
         db.prepare(
           `INSERT INTO note_versions (id, note_id, user_id, title, content, size, created_at)
            SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE ${shiftSqlPlaceholders(guard, 7)}`,
-        ).bind(newId(), note.id, userId, note.title, previous,
+        ).bind(snapshotId, note.id, userId, note.title, previous,
           utf8ByteLength(previous), now, ...guardValues),
+        ...indexVersionAttachments(db, snapshotId, userId, previous),
         db.prepare(
           `DELETE FROM note_versions WHERE note_id = ?1
              AND ${shiftSqlPlaceholders(guard, 1)}

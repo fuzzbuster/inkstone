@@ -28,6 +28,7 @@ import {
   selectAttachmentStorage,
 } from '../attachments/backend'
 import { attachmentObjectKey, type AttachmentObjectStorage } from '../attachments/keys'
+import { indexNoteAttachments, indexVersionAttachments } from '../attachments/references'
 import type { AppBindings } from '../env'
 import { readNoteBody, storeNoteBody } from '../db/note-bodies'
 import {
@@ -1445,16 +1446,17 @@ async function updateImportedNote(
     current.rev,
   )
 
-  const statements: D1PreparedStatement[] = [update]
+  const statements = [update, ...indexNoteAttachments(c.env.DB, current.id, userId, hash, body)]
   if (previousContent !== input.content || current.title !== title) {
     const snapshotAt = Date.now()
+    const snapshotId = newId()
     statements.push(
       c.env.DB.prepare(
         `INSERT INTO note_versions (id, note_id, user_id, title, content, size, created_at)
          SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
           WHERE ${shiftSqlPlaceholders(mutationGuard, 7)}`,
       ).bind(
-        newId(),
+        snapshotId,
         current.id,
         userId,
         current.title,
@@ -1463,6 +1465,7 @@ async function updateImportedNote(
         snapshotAt,
         ...mutationValues,
       ),
+      ...indexVersionAttachments(c.env.DB, snapshotId, userId, previousContent),
       c.env.DB.prepare(
         `DELETE FROM note_versions WHERE note_id = ?1
            AND ${shiftSqlPlaceholders(mutationGuard, 1)}
@@ -1582,6 +1585,7 @@ async function insertNote(
       : null
     const [result] = await c.env.DB.batch([
       insert,
+      ...indexNoteAttachments(c.env.DB, id, userId, hash, body),
       ...derived,
       change,
       ...(mapping ? [mapping] : []),

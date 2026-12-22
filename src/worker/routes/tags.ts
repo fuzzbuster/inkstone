@@ -3,6 +3,7 @@ import { LIMITS } from '@shared/constants'
 import { countText, deriveExcerpt, replaceTagInContent } from '@shared/markdown-utils'
 import { organizerColorOrNull } from '@shared/organizer-colors'
 import { utf8ByteLength } from '@shared/text-utils'
+import { indexNoteAttachments, indexVersionAttachments } from '../attachments/references'
 import type { AppBindings } from '../env'
 import { readNoteBody, storeNoteBody } from '../db/note-bodies'
 import { toTag, type TagRow } from '../db/rows'
@@ -359,12 +360,13 @@ export async function rewriteTagInNotes(
         userId,
         note.rev,
       )
+      const snapshotId = newId()
       const snapshot = env.DB.prepare(
         `INSERT INTO note_versions (id, note_id, user_id, title, content, size, created_at)
          SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
           WHERE ${shiftSqlPlaceholders(mutationGuard, 7)}`,
       ).bind(
-        newId(),
+        snapshotId,
         note.id,
         userId,
         note.title,
@@ -379,7 +381,13 @@ export async function rewriteTagInNotes(
            AND id IN (
              SELECT id FROM note_versions WHERE note_id = ?1 ORDER BY created_at DESC, id DESC LIMIT -1 OFFSET ?8)`,
       ).bind(note.id, ...mutationValues, LIMITS.versionsPerNote)
-      const statements: D1PreparedStatement[] = [update, snapshot, trim]
+      const statements: D1PreparedStatement[] = [
+        update,
+        ...indexNoteAttachments(env.DB, note.id, userId, hash, body),
+        snapshot,
+        ...indexVersionAttachments(env.DB, snapshotId, userId, previousContent),
+        trim,
+      ]
       if (note.deleted_at === null) {
         statements.push(...buildNoteDerivedStatements({
           db: env.DB,
@@ -474,7 +482,7 @@ async function rollbackTagRewrites(
       nextRev,
       updatedAt,
     )
-    const statements: D1PreparedStatement[] = [update]
+    const statements = [update, ...indexNoteAttachments(env.DB, note.id, userId, hash, note)]
     if (note.deleted_at === null) {
       statements.push(...buildNoteDerivedStatements({
         db: env.DB,

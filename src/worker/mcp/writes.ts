@@ -2,7 +2,8 @@ import { LIMITS } from '@shared/constants'
 import { countText, deriveExcerpt, deriveTitle } from '@shared/markdown-utils'
 import { truncateText, utf8ByteLength } from '@shared/text-utils'
 import type { NoteSummary } from '@shared/types'
-import { hydrateNoteBody, storeNoteBody } from '../db/note-bodies'
+import { indexNoteAttachments, indexVersionAttachments } from '../attachments/references'
+import { hydrateNoteBody, storeNoteBody, type StoredNoteBody } from '../db/note-bodies'
 import { NOTE_COLUMNS, NOTE_COLUMNS_FULL, toNote, toNoteSummary, type NoteRow } from '../db/rows'
 import { FTS_NOTE_MATCH_SQL } from '../db/fts'
 import { buildNoteDerivedStatements, LINK_TARGET_SUBQUERY } from '../db/writes'
@@ -86,7 +87,9 @@ export async function createMcpNote(
           WHERE EXISTS (SELECT 1 FROM notes
             WHERE id = ?2 AND user_id = ?1 AND rev = 1 AND content_hash = ?4)`,
       ).bind(context.userId, id, now, hash)
-      await context.env.DB.batch([insert, ...derived, change])
+      await context.env.DB.batch([
+        insert, ...indexNoteAttachments(context.env.DB, id, context.userId, hash, body), ...derived, change,
+      ])
       const note = await loadNoteSummary(context.env.DB, context.userId, id)
       await enqueueNoteIndex(context.env.DB, context.userId, id, 'embed')
       await afterMutation(context)
@@ -287,6 +290,7 @@ async function patchNote(
   const now = Math.max(Date.now(), row.updated_at + 1)
   const sets: string[] = []
   const binds: unknown[] = []
+  let stored: StoredNoteBody | null = null
   let contentChanged = false
   let newTitle = row.title
   let newContent = row.content
@@ -301,9 +305,9 @@ async function patchNote(
       newContent = patch.content
       newTitle = patch.title === undefined ? row.title : resolveTitle(patch.title)
       const { words, chars } = countText(patch.content)
-      const body = await storeNoteBody(context.env, patch.content)
-      push(sets, binds, 'content', body.content)
-      push(sets, binds, 'content_key', body.content_key)
+      stored = await storeNoteBody(context.env, patch.content)
+      push(sets, binds, 'content', stored.content)
+      push(sets, binds, 'content_key', stored.content_key)
       push(sets, binds, 'content_hash', hash)
       push(sets, binds, 'title', newTitle)
       push(sets, binds, 'excerpt', deriveExcerpt(patch.content))
@@ -335,17 +339,20 @@ async function patchNote(
       AND content_hash = ?4 AND title = ?5 AND updated_at = ?6)`
   const mutationValues = [row.id, context.userId, nextRev, newHash, newTitle, now] as const
   const statements: D1PreparedStatement[] = [update]
+  if (stored) statements.push(...indexNoteAttachments(context.env.DB, row.id, context.userId, newHash, stored))
 
   if (contentChanged && row.content) {
+    const snapshotId = newId()
     statements.push(
       context.env.DB.prepare(
         `INSERT INTO note_versions (id, note_id, user_id, title, content, size, created_at)
          SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
           WHERE ${shiftSqlPlaceholders(mutationGuard, 7)}`,
       ).bind(
-        newId(), row.id, context.userId, row.title, row.content,
+        snapshotId, row.id, context.userId, row.title, row.content,
         utf8ByteLength(row.content), now, ...mutationValues,
       ),
+      ...indexVersionAttachments(context.env.DB, snapshotId, context.userId, row.content),
       context.env.DB.prepare(
         `DELETE FROM note_versions WHERE note_id = ?1
            AND ${shiftSqlPlaceholders(mutationGuard, 1)}

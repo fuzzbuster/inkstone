@@ -1,6 +1,7 @@
 import { WorkerEntrypoint } from 'cloudflare:workers'
 import type { Env } from './env'
 import { runAttachmentCleanup } from './attachments/cleanup'
+import { backfillAttachmentReferences } from './attachments/references'
 import { runScheduledBackups } from './backup/scheduler'
 import { initializeDatabase } from './db/schema'
 import { drainAllFtsQueues } from './db/fts'
@@ -24,6 +25,7 @@ export async function runScheduledMaintenance(env: Env): Promise<void> {
   await Promise.all([
     runScheduledBackups(env),
     runAttachmentCleanup(env),
+    backfillAttachmentReferences(env.DB),
     purgeExpiredMcpOperations(env.DB),
     purgeExpiredOperationalData(env.DB),
     purgeRevokedMcpApiKeys(env.DB),

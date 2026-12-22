@@ -64,7 +64,7 @@ export async function storeNoteBody(
 }
 
 export function noteBodyAttachmentIds(row: StoredNoteBody): string[] {
-  if (!row.content_key) return extractAttachmentIds(row.content)
+  if (!row.content_key) return row.content.includes('/api/files/') ? extractAttachmentIds(row.content) : []
   const ids: unknown = JSON.parse(row.content || '[]')
   if (!Array.isArray(ids) || !ids.every(isValidId)) throw new Error('Invalid note attachment index')
   return ids

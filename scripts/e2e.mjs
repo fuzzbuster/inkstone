@@ -1287,6 +1287,37 @@ if (noteId) {
   }
 }
 
+{
+  const draft = await owner.req('POST', '/api/notes', { title: 'Historical attachment fixture' })
+  const path = `/api/notes/${draft.data?.id}`
+  const form = new FormData()
+  form.set('file', new Blob(['keep while a version uses it'], { type: 'text/plain' }), 'historical.txt')
+  form.set('noteId', draft.data?.id)
+  const upload = await fetch(BASE + '/api/files', {
+    method: 'POST',
+    headers: { 'X-Inkstone-Client': '1', Cookie: owner.jar.cookie },
+    body: form,
+  })
+  const id = (await upload.json().catch(() => null))?.id
+  const linked = await owner.req('PATCH', path, { rev: draft.data?.rev, content: `[attachment](/api/files/${id})` })
+  const unlinked = await owner.req('PATCH', path, {
+    rev: linked.data?.rev, content: 'Current note without links', preserveVersion: true,
+  })
+  const files = await owner.req('GET', '/api/files')
+  const pruned = await owner.req('POST', '/api/files/prune')
+  const kept = await owner.req('GET', `/api/files/${id}`)
+  check('an indexed historical version keeps an attachment available after pruning',
+    upload.status === 201 && unlinked.status === 200 && pruned.status === 200 && kept.status === 200 &&
+      files.data?.files?.find((file) => file.id === id)?.references === 1)
+
+  await owner.req('DELETE', path)
+  const purged = await owner.req('DELETE', `${path}/purge`)
+  const cleanup = await owner.req('POST', '/api/files/prune')
+  const gone = await owner.req('GET', `/api/files/${id}`)
+  check('purging the last historical reference allows attachment cleanup',
+    purged.status === 200 && cleanup.status === 200 && gone.status === 404)
+}
+
 console.log('[revocable session]')
 {
   const before = await owner.req('GET', '/api/auth/session')

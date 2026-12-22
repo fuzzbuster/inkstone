@@ -1,6 +1,7 @@
 import { countText, deriveExcerpt, deriveTitle } from '@shared/markdown-utils'
 import type { AppLocale } from '@shared/types'
 import { welcomeNoteTemplates } from '@shared/welcome-notes'
+import { indexNoteAttachments } from '../attachments/references'
 import type { Env } from '../env'
 import { newId } from '../lib/id'
 import { sha256Hex } from '../lib/encoding'
@@ -47,6 +48,7 @@ export async function seedWorkspace(
         note.hash,
         note.createdAt,
       ),
+      ...indexNoteAttachments(env.DB, note.id, userId, note.hash, note.stored),
       ...buildNoteDerivedStatements({
         db: env.DB,
         userId,

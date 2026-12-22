@@ -2,6 +2,7 @@
 import type { DatabaseState, Env } from '../env'
 import { getMeta, setMeta } from './metadata'
 import { PASSWORD_CHANGE_TRIGGER } from '../lib/password-change'
+import { ATTACHMENT_REFERENCE_SCHEMA } from '../attachments/reference-schema'
 
 const BACKUP_ARCHIVES_TABLE = `CREATE TABLE IF NOT EXISTS backup_archives (
   user_id TEXT NOT NULL,
@@ -62,6 +63,7 @@ export const SCHEMA_STATEMENTS: readonly string[] = [
     title_key TEXT NOT NULL DEFAULT '',
     content TEXT NOT NULL DEFAULT '',
     content_key TEXT,
+    attachment_refs_hash TEXT,
     excerpt TEXT NOT NULL DEFAULT '',
     rev INTEGER NOT NULL DEFAULT 1,
     word_count INTEGER NOT NULL DEFAULT 0,
@@ -120,6 +122,7 @@ export const SCHEMA_STATEMENTS: readonly string[] = [
     user_id TEXT NOT NULL,
     title TEXT NOT NULL,
     content TEXT NOT NULL,
+    attachment_refs_ready INTEGER NOT NULL DEFAULT 0,
     size INTEGER NOT NULL,
     created_at INTEGER NOT NULL
   )`,
@@ -349,6 +352,7 @@ export const SCHEMA_STATEMENTS: readonly string[] = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_fts_index_queue_due
      ON fts_index_queue(user_id, created_at, note_id)`,
+  ...ATTACHMENT_REFERENCE_SCHEMA,
 ]
 
 interface SchemaMigration {
@@ -549,6 +553,20 @@ const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
     version: 15,
     statements: [PASSWORD_CHANGE_TRIGGER],
   },
+  {
+    version: 16,
+    skipIfColumnExists: { table: 'notes', column: 'attachment_refs_hash' },
+    statements: [`ALTER TABLE notes ADD COLUMN attachment_refs_hash TEXT`],
+  },
+  {
+    version: 17,
+    skipIfColumnExists: { table: 'note_versions', column: 'attachment_refs_ready' },
+    statements: [`ALTER TABLE note_versions ADD COLUMN attachment_refs_ready INTEGER NOT NULL DEFAULT 0`],
+  },
+  {
+    version: 18,
+    statements: ATTACHMENT_REFERENCE_SCHEMA,
+  },
 ]
 
 const FTS_STATEMENT = `CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
@@ -573,11 +591,12 @@ const REQUIRED_COLUMNS: Readonly<Record<string, readonly string[]>> = {
   schema_migrations: ['version', 'applied_at'],
   users: ['id', 'username', 'password_hash', 'login', 'name', 'avatar_url', 'role', 'settings', 'created_at', 'last_seen_at'],
   folders: ['id', 'user_id', 'parent_id', 'name', 'icon', 'color', 'position', 'created_at', 'updated_at', 'deleted_at'],
-  notes: ['id', 'user_id', 'folder_id', 'title', 'title_key', 'content', 'content_key', 'excerpt', 'rev', 'word_count', 'char_count', 'is_pinned', 'is_starred', 'is_archived', 'position', 'content_hash', 'created_at', 'updated_at', 'deleted_at'],
+  notes: ['id', 'user_id', 'folder_id', 'title', 'title_key', 'content', 'content_key', 'attachment_refs_hash', 'excerpt', 'rev', 'word_count', 'char_count', 'is_pinned', 'is_starred', 'is_archived', 'position', 'content_hash', 'created_at', 'updated_at', 'deleted_at'],
   tags: ['id', 'user_id', 'name', 'color', 'is_manual', 'created_at'],
   note_tags: ['note_id', 'tag_id'],
   links: ['source_note_id', 'target_key', 'target_title', 'target_note_id', 'user_id'],
-  note_versions: ['id', 'note_id', 'user_id', 'title', 'content', 'size', 'created_at'],
+  note_versions: ['id', 'note_id', 'user_id', 'title', 'content', 'attachment_refs_ready', 'size', 'created_at'],
+  attachment_references: ['user_id', 'attachment_id', 'source_table', 'source_id'],
   attachments: ['id', 'user_id', 'note_id', 'filename', 'mime', 'size', 'sha256', 'width', 'height', 'storage', 'created_at'],
   attachment_cleanup: ['object_key', 'user_id', 'created_at'],
   import_mappings: ['user_id', 'entity', 'source_id', 'target_id', 'updated_at'],
@@ -610,6 +629,7 @@ const REQUIRED_TABLES = [
   'note_tags',
   'links',
   'note_versions',
+  'attachment_references',
   'attachments',
   'attachment_cleanup',
   'import_mappings',
@@ -649,6 +669,9 @@ const REQUIRED_INDEXES = [
   'idx_links_target_note',
   'idx_versions_note',
   'idx_versions_user',
+  'idx_notes_attachment_refs_pending',
+  'idx_note_versions_attachment_refs_pending',
+  'idx_attachment_references_source',
   'idx_attachments_user',
   'idx_attachments_user_sha',
   'idx_attachments_note',

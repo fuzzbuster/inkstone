@@ -74,47 +74,6 @@ function toAttachment(row: AttachmentRow): Attachment {
   }
 }
 
-async function collectAttachmentIdsThroughBoundary(
-  db: D1Database,
-  userId: string,
-  boundary: { created_at: number; id: string },
-): Promise<Set<string>> {
-  const ids = new Set<string>()
-  let cursor: { createdAt: number; id: string } | null = null
-  while (true) {
-    const query: D1PreparedStatement = cursor
-      ? db.prepare(
-          `SELECT created_at, id FROM attachments WHERE user_id = ?1
-            AND (created_at < ?2 OR (created_at = ?2 AND id <= ?3))
-            AND (created_at > ?4 OR (created_at = ?4 AND id > ?5))
-           ORDER BY created_at ASC, id ASC LIMIT ?6`,
-        ).bind(
-          userId,
-          boundary.created_at,
-          boundary.id,
-          cursor.createdAt,
-          cursor.id,
-          ATTACHMENT_SCAN_PAGE_SIZE,
-        )
-      : db.prepare(
-          `SELECT created_at, id FROM attachments WHERE user_id = ?1
-            AND (created_at < ?2 OR (created_at = ?2 AND id <= ?3))
-           ORDER BY created_at ASC, id ASC LIMIT ?4`,
-        ).bind(userId, boundary.created_at, boundary.id, ATTACHMENT_SCAN_PAGE_SIZE)
-    const rows: Array<{ created_at: number; id: string }> = (await query.all<{
-      created_at: number
-      id: string
-    }>()).results
-    if (!rows.length) break
-    for (const row of rows) ids.add(row.id)
-    const last = rows[rows.length - 1]!
-    cursor = { createdAt: last.created_at, id: last.id }
-    if (rows.length < ATTACHMENT_SCAN_PAGE_SIZE) break
-  }
-  return ids
-}
-
-
 async function throttleAttachmentUpload(db: D1Database, userId: string): Promise<void> {
   try {
     await consumeAttemptBudget(db, [{
@@ -365,8 +324,7 @@ filesRoutes.post('/prune', requireAuth, async (c) => {
   const boundary = (boundaryResult as D1Result<{ created_at: number; id: string }>).results[0]
   if (!boundary) return c.json({ removed: 0, freedBytes: 0 })
   const scanCursor = (cursorResult as D1Result<{ seq: number }>).results[0]?.seq ?? 0
-  const attachmentIds = await collectAttachmentIdsThroughBoundary(c.env.DB, userId, boundary)
-  const referenced = await collectAttachmentReferences(c.env.DB, userId, attachmentIds)
+  const referenced = await collectAttachmentReferences(c.env.DB, userId)
 
   let removed = 0
   let freedBytes = 0
@@ -420,6 +378,8 @@ filesRoutes.post('/prune', requireAuth, async (c) => {
       const guard = `id = ?1 AND user_id = ?2 AND NOT EXISTS (
         SELECT 1 FROM changes c
          WHERE c.user_id = ?2 AND c.entity = 'note' AND c.seq > ?3
+      ) AND NOT EXISTS (
+        SELECT 1 FROM attachment_references r WHERE r.user_id = ?2 AND r.attachment_id = ?1
       )`
       const needed = 3
       if (statements.length + needed > 100) await flush()
@@ -439,15 +399,9 @@ filesRoutes.post('/prune', requireAuth, async (c) => {
       statements.push(
         c.env.DB.prepare(
           `DELETE FROM import_mappings
-            WHERE user_id = ?1 AND entity = 'attachment' AND target_id = ?2
-              AND EXISTS (
-                SELECT 1 FROM attachments a
-                 WHERE a.id = ?2 AND a.user_id = ?1 AND NOT EXISTS (
-                   SELECT 1 FROM changes c
-                    WHERE c.user_id = ?1 AND c.entity = 'note' AND c.seq > ?3
-                 )
-              )`,
-        ).bind(userId, file.id, scanCursor),
+            WHERE user_id = ?2 AND entity = 'attachment' AND target_id = ?1
+              AND EXISTS (SELECT 1 FROM attachments WHERE ${guard})`,
+        ).bind(file.id, userId, scanCursor),
       )
       operations.push({ kind: 'mapping' })
       statements.push(

@@ -1722,16 +1722,44 @@ console.log('[MCP request limits and delegated permissions]')
   })
   check('MCP edit grant cannot publish a note', sharedByEditor?.isError === true && sharedByEditor.content[0]?.text.includes('notes:share'))
 
+  const [writeOff, deleteOff] = await Promise.all([
+    owner.req('PUT', '/api/mcp', { writeEnabled: false }),
+    owner.req('PUT', '/api/mcp', { attachmentDeleteEnabled: false }),
+  ])
+  const preferences = (await owner.req('GET', '/api/mcp')).data?.preferences
+  check('concurrent MCP permission updates preserve independent settings',
+    writeOff.status === 200 && deleteOff.status === 200 &&
+    preferences?.writeEnabled === false && preferences.attachmentDeleteEnabled === false && preferences.shareEnabled === true)
+  const disabledWrite = await mcpTool(editor.data?.token, 'create_note', {
+    operation_id: crypto.randomUUID(), title: 'Write disabled',
+  })
+  const disabledDeletion = await mcpTool(manager.data?.token, 'delete_attachment', {
+    operation_id: crypto.randomUUID(), attachment_id: attachmentId,
+  })
+  const remainingScopes = await owner.req('POST', '/api/mcp/keys', {
+    name: 'Disabled write and delete', scopes: ['notes:write', 'notes:share', 'attachments:delete'],
+  })
+  check('disabled MCP permissions block existing credentials and are absent from new keys',
+    disabledWrite?.isError === true && disabledDeletion?.isError === true &&
+    remainingScopes.data?.key?.scopes.join(' ') === 'notes:read notes:share')
+
   const shared = await mcpTool(manager.data?.token, 'create_note_share', {
     operation_id: crypto.randomUUID(), note_id: note.data.id,
   })
   const share = await owner.req('GET', `/api/share/${note.data.id}`)
-  check('MCP share grant can publish a note', shared?.isError !== true && Boolean(share.data?.share?.slug))
+  check('MCP share grant can publish with note editing disabled', shared?.isError !== true && Boolean(share.data?.share?.slug))
+  await owner.req('PUT', '/api/mcp', { shareEnabled: false, attachmentDeleteEnabled: true })
+  const disabledShare = await mcpTool(manager.data?.token, 'revoke_note_share', {
+    operation_id: crypto.randomUUID(), note_id: note.data.id,
+  })
+  check('disabling MCP sharing blocks a previously authorized client immediately', disabledShare?.isError === true)
   const deleted = await mcpTool(manager.data?.token, 'delete_attachment', {
     operation_id: crypto.randomUUID(), attachment_id: attachmentId,
   })
   const removed = await owner.req('GET', `/api/files/${attachmentId}`)
-  check('MCP attachment deletion grant can remove a file', deleted?.isError !== true && removed.status === 404)
+  check('MCP attachment deletion grant can remove a file with editing and sharing disabled',
+    deleted?.isError !== true && removed.status === 404)
+  await owner.req('PUT', '/api/mcp', { writeEnabled: true, shareEnabled: true })
   await owner.req('DELETE', `/api/share/${note.data.id}`)
   await owner.req('DELETE', `/api/notes/${note.data.id}`)
   await owner.req('DELETE', `/api/notes/${note.data.id}/purge`)

@@ -1,6 +1,6 @@
 import { CLIENT_HEADER } from '@shared/constants'
 import type { MarkdownBackupManifest } from '@shared/backup-format'
-import type { McpScope } from '@shared/mcp-scopes'
+import type { McpPreferencePatch, McpScope } from '@shared/mcp-scopes'
 import type {
   AppLocale,
   Attachment,
@@ -463,14 +463,9 @@ export const api = {
 
   mcp: {
     get: () => request<McpSettingsInfo>('/api/mcp'),
-    save: (body: {
-      enabled?: boolean
-      writeEnabled?: boolean
-      trashEnabled?: boolean
-    }) => request<{
+    save: (body: McpPreferencePatch & { enabled?: boolean }) => request<{
       enabled: boolean
       preferences: McpSettingsInfo['preferences']
-      reconnectRequired: boolean
     }>('/api/mcp', { method: 'PUT', body }),
     revokeGrant: (id: string) => request<{ ok: true }>(`/api/mcp/grants/${encodeURIComponent(id)}`, { method: 'DELETE' }),
     revokeAllGrants: () => request<{ ok: true; revoked: number }>('/api/mcp/grants/revoke-all', { method: 'POST' }),

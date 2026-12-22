@@ -39,7 +39,7 @@ Every new account receives two starter notes: English and Simplified Chinese, or
 | Portability | JSON and ZIP exports, directly readable **Markdown**, attachment export, and **manual or scheduled WebDAV/S3 backups** |
 | Interface | **Desktop and mobile layouts**, **dark/light themes**, accent colors, Simplified Chinese, English, Vietnamese, and owner-only update notifications |
 
-New MCP API keys default to read access. Grant `notes:share` to manage public links and `attachments:delete` to permanently remove attachments. Reconnect OAuth clients or issue new API keys with these permissions when needed. MCP accepts requests up to 12 MiB and attachments up to 8 MiB.
+New MCP API keys default to read access. The account can independently enable or disable editing, moving notes to trash, public sharing, and permanent attachment deletion in MCP settings. Clients still need the matching scope. Grant `notes:share` to manage public links and `attachments:delete` to permanently remove attachments. Reauthorize OAuth clients or issue new API keys to add scopes. MCP accepts requests up to 12 MiB and attachments up to 8 MiB.
 
 ## Drawings in notes
 

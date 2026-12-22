@@ -12,7 +12,7 @@ import {
   Unplug,
 } from 'lucide-react'
 import type { McpGrant, McpSettingsInfo } from '@shared/types'
-import { MCP_SCOPES, MCP_SUPPORTED_SCOPES, mcpScopeEnabled, type McpScope } from '@shared/mcp-scopes'
+import { MCP_SCOPES, MCP_SUPPORTED_SCOPES, mcpScopeEnabled, type McpPreferencePatch, type McpScope } from '@shared/mcp-scopes'
 import { SettingsLoading as LoadingBlock } from './SettingsLoading'
 import { Input, SettingRow, Switch } from '../../components/form'
 import { Tooltip, confirm } from '../../components/overlay'
@@ -27,8 +27,7 @@ import { mcpResource } from './resources'
 
 type BusyAction =
   | 'global'
-  | 'write'
-  | 'trash'
+  | keyof McpPreferencePatch
   | 'revoke'
   | 'keyCreate'
   | 'keyRevoke'
@@ -110,7 +109,6 @@ export function McpSettings() {
       }
       toast({
         title: successTitle,
-        description: result.reconnectRequired ? t('settings.mcp_reconnect_notice') : undefined,
         tone: 'success',
       })
       return true
@@ -373,22 +371,24 @@ export function McpSettings() {
             />
           </SettingRow>
         )}
-        <SettingRow title={t('settings.mcp_write_access')} description={t('settings.mcp_write_access_desc')}>
-          <Switch
-            checked={preferences.writeEnabled}
-            disabled={displayOnly || !info.enabled || Boolean(busy)}
-            label={t('settings.mcp_write_access')}
-            onChange={(writeEnabled) => void savePreference('write', { writeEnabled })}
-          />
-        </SettingRow>
-        <SettingRow title={t('settings.mcp_trash_access')} description={t('settings.mcp_trash_access_desc')}>
-          <Switch
-            checked={preferences.trashEnabled}
-            disabled={displayOnly || !info.enabled || Boolean(busy)}
-            label={t('settings.mcp_trash_access')}
-            onChange={(trashEnabled) => void savePreference('trash', { trashEnabled })}
-          />
-        </SettingRow>
+        {([
+          ['writeEnabled', t('settings.mcp_write_access'), t('settings.mcp_write_access_desc')],
+          ['trashEnabled', t('settings.mcp_trash_access'), t('settings.mcp_trash_access_desc')],
+          ['shareEnabled', t('settings.mcp_scope_share'), t('settings.mcp_share_access_desc')],
+          ['attachmentDeleteEnabled', t('settings.mcp_scope_delete_attachment'), t('settings.mcp_attachment_delete_access_desc')],
+        ] as const).map(([key, label, description]) => (
+          <SettingRow key={key} title={label} description={description}>
+            <Switch
+              checked={preferences[key]}
+              disabled={displayOnly || !info.enabled || Boolean(busy)}
+              label={label}
+              onChange={(enabled) => void savePreference(key, { [key]: enabled })}
+            />
+          </SettingRow>
+        ))}
+        <p className="mt-2 px-1 text-[11px] text-[var(--text-tertiary)]">
+          {t('settings.mcp_grant_scope_notice')}
+        </p>
       </section>
 
       <section>

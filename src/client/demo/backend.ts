@@ -1059,6 +1059,8 @@ function demoMcpSettings(now = Date.now()): McpSettingsInfo {
     preferences: {
       writeEnabled: true,
       trashEnabled: false,
+      shareEnabled: true,
+      attachmentDeleteEnabled: true,
       updatedAt: now - 24 * 60 * 60 * 1000,
     },
     apiKeys: [{

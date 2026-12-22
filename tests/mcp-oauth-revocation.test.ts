@@ -38,14 +38,36 @@ beforeAll(async () => {
     d1Databases: ['DB'],
     kvNamespaces: ['OAUTH_KV'],
   }))
-  await expect(request('/api/health')).resolves.toHaveProperty('status', 200)
   const db = await runtime.getD1Database('DB')
+  await db.batch([
+    db.prepare(`CREATE TABLE mcp_preferences (
+      user_id TEXT PRIMARY KEY, write_enabled INTEGER NOT NULL,
+      trash_enabled INTEGER NOT NULL, updated_at INTEGER NOT NULL
+    )`),
+    db.prepare('INSERT INTO mcp_preferences VALUES (?1, 0, 0, 1)').bind(ownerId),
+  ])
+  await expect(request('/api/health')).resolves.toHaveProperty('status', 200)
   await db.prepare(`INSERT INTO users (id, username, password_hash, login, role, created_at, last_seen_at)
     VALUES (?1, 'owner', 'unused', 'owner', 'owner', ?2, ?2)`).bind(ownerId, Date.now()).run()
   headers = { Cookie: `__Host-inkstone_session=${await createSession(db, ownerId)}`, 'X-Inkstone-Client': '1' }
 }, 30_000)
 
 afterAll(async () => runtime?.dispose())
+
+it('keeps sharing and attachment deletion disabled for a legacy account after enabling editing', async () => {
+  const update = await request('/api/mcp', {
+    method: 'PUT',
+    headers: { ...headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ writeEnabled: true }),
+  })
+  const result = await json<{ preferences: unknown }>(update)
+  expect(result.preferences).toMatchObject({
+    writeEnabled: true,
+    trashEnabled: false,
+    shareEnabled: false,
+    attachmentDeleteEnabled: false,
+  })
+})
 
 function request(path: string, init?: RequestInit) {
   return runtime.dispatchFetch(origin + path, init)

@@ -1,5 +1,5 @@
 import { Hono } from 'hono'
-import { isMcpScope, MCP_SUPPORTED_SCOPES } from '@shared/mcp-scopes'
+import { isMcpScope, MCP_SCOPE_PREFERENCES, MCP_SUPPORTED_SCOPES, type McpPreferencePatch } from '@shared/mcp-scopes'
 import type { AppBindings } from '../env'
 import { ApiError } from '../lib/errors'
 import { JSON_BODY_LIMITS, readJson } from '../lib/request'
@@ -64,30 +64,24 @@ mcpSettingsRoutes.get('/', async (c) => {
 
 mcpSettingsRoutes.put('/', async (c) => {
   const user = c.get('user')
-  const body = await readJson<{
-    enabled?: boolean
-    writeEnabled?: boolean
-    trashEnabled?: boolean
-  }>(c, JSON_BODY_LIMITS.settings)
-
-  for (const key of ['enabled', 'writeEnabled', 'trashEnabled'] as const) {
-    if (body[key] !== undefined && typeof body[key] !== 'boolean') {
-      throw ApiError.badRequest(`${key} must be a boolean`)
-    }
+  const { enabled, ...body } = await readJson<Record<string, unknown>>(c, JSON_BODY_LIMITS.settings)
+  const patch: McpPreferencePatch = {}
+  for (const key of Object.values(MCP_SCOPE_PREFERENCES)) {
+    const value = body[key]
+    if (value === undefined) continue
+    if (typeof value !== 'boolean') throw ApiError.badRequest(`${key} must be a boolean`)
+    patch[key] = value
   }
-  if (body.enabled !== undefined) {
+  if (enabled !== undefined) {
+    if (typeof enabled !== 'boolean') throw ApiError.badRequest('enabled must be a boolean')
     if (user.role !== 'owner') throw ApiError.forbidden('Only the owner can enable or disable MCP')
-    await setMcpEnabled(c.env.DB, body.enabled)
+    await setMcpEnabled(c.env.DB, enabled)
   }
 
-  const preferences = await updateMcpPreferences(c.env.DB, user.id, {
-    ...(body.writeEnabled !== undefined ? { writeEnabled: body.writeEnabled } : {}),
-    ...(body.trashEnabled !== undefined ? { trashEnabled: body.trashEnabled } : {}),
-  })
+  const preferences = await updateMcpPreferences(c.env.DB, user.id, patch)
   return c.json({
     enabled: await isMcpEnabled(c.env.DB),
     preferences,
-    reconnectRequired: body.writeEnabled !== undefined || body.trashEnabled !== undefined,
   })
 })
 

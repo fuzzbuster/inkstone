@@ -538,6 +538,8 @@ export interface ImportResult {
 export interface McpPreferences {
   writeEnabled: boolean
   trashEnabled: boolean
+  shareEnabled: boolean
+  attachmentDeleteEnabled: boolean
   updatedAt: number
 }
 

@@ -292,6 +292,8 @@ export const SCHEMA_STATEMENTS: readonly string[] = [
     user_id TEXT PRIMARY KEY,
     write_enabled INTEGER NOT NULL DEFAULT 1 CHECK (write_enabled IN (0, 1)),
     trash_enabled INTEGER NOT NULL DEFAULT 0 CHECK (trash_enabled IN (0, 1)),
+    share_enabled INTEGER,
+    attachment_delete_enabled INTEGER,
     updated_at INTEGER NOT NULL
   )`,
 
@@ -567,6 +569,25 @@ const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
     version: 18,
     statements: ATTACHMENT_REFERENCE_SCHEMA,
   },
+  {
+    version: 19,
+    skipIfColumnExists: { table: 'mcp_preferences', column: 'share_enabled' },
+    statements: [`ALTER TABLE mcp_preferences ADD COLUMN share_enabled INTEGER`],
+  },
+  {
+    version: 20,
+    skipIfColumnExists: { table: 'mcp_preferences', column: 'attachment_delete_enabled' },
+    statements: [`ALTER TABLE mcp_preferences ADD COLUMN attachment_delete_enabled INTEGER`],
+  },
+  {
+    version: 21,
+    statements: [
+      `UPDATE mcp_preferences SET
+         share_enabled = COALESCE(share_enabled, write_enabled),
+         attachment_delete_enabled = COALESCE(attachment_delete_enabled, write_enabled)
+       WHERE share_enabled IS NULL OR attachment_delete_enabled IS NULL`,
+    ],
+  },
 ]
 
 const FTS_STATEMENT = `CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
@@ -611,7 +632,7 @@ const REQUIRED_COLUMNS: Readonly<Record<string, readonly string[]>> = {
   totp_credentials: ['user_id', 'secret_ciphertext', 'enabled_at', 'pending_token_hash', 'pending_session_id', 'pending_expires_at', 'recovery_generation', 'last_used_step', 'last_used_by', 'created_at', 'updated_at'],
   totp_recovery_codes: ['user_id', 'code_hash', 'generation', 'created_at', 'used_at', 'used_by'],
   totp_login_challenges: ['id', 'user_id', 'expires_at', 'claimed_by', 'created_at'],
-  mcp_preferences: ['user_id', 'write_enabled', 'trash_enabled', 'updated_at'],
+  mcp_preferences: ['user_id', 'write_enabled', 'trash_enabled', 'share_enabled', 'attachment_delete_enabled', 'updated_at'],
   mcp_operations: ['user_id', 'operation_id', 'tool', 'request_hash', 'response_json', 'created_at'],
   mcp_api_keys: ['id', 'user_id', 'name', 'key_hash', 'scopes', 'created_at', 'last_used_at', 'revoked_at'],
   ai_note_embeddings: ['user_id', 'note_id', 'model', 'vector', 'indexed_at'],

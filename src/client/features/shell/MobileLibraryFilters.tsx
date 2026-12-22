@@ -6,7 +6,8 @@ import { t } from '../../lib/i18n';
 import { useDialogFocus, useEscape, useLockScroll } from '../../components/overlay';
 import { IconButton } from '../../components/primitives';
 import { useUi } from '../../store/ui';
-import { useNavigationCounts, useNotes } from '../../store/notes';
+import { useNotes } from '../../store/notes';
+import { useNavigationCounts } from '../../store/note-selectors';
 import { FolderSection, TagSection } from '../sidebar/Sidebar';
 
 export function MobileLibraryFilters() {

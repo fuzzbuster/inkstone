@@ -10,7 +10,8 @@ import { Menu, Tooltip, confirm, useContextMenu, type MenuItem } from '../../com
 import { switchThemeWithTransition, useUi } from '../../store/ui';
 import { useSession } from '../../store/session';
 import { useUpdate } from '../../store/update';
-import { createContextualDrawing, createContextualNote, useFolderTree, useNavigationCounts, useNotes, type FolderNode } from '../../store/notes';
+import { createContextualDrawing, createContextualNote, useNotes } from '../../store/notes';
+import { useFolderTree, useNavigationCounts, type FolderNode } from '../../store/note-selectors';
 import { folderDescendantIds, folderPath, folderPathLabel, openFolderView } from '../../lib/folders';
 import { FolderAppearance, FolderPicker } from '../folders/FolderPicker';
 import { TagAppearance } from '../tags/TagAppearance';

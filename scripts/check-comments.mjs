@@ -25,9 +25,6 @@ const allowed = new Map([
     "// The engine is created exactly once; later setting changes are pushed",
     "// through updateConfig instead of rebuilding the whole engine.",
   ]],
-  ["src/client/store/notes.ts", [
-    "/** Coordinates the note cache, offline write-ahead log, optimistic updates, and server synchronization. */",
-  ]],
   ["src/client/store/pwa.ts", [
     "// Reset the flag once the toast is gone, so a later installed worker can",
     "// notify again instead of being permanently suppressed.",
